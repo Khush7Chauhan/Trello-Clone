@@ -1,7 +1,6 @@
 # Everything the build context must never carry.
 #
-# Secrets first: every .env in this repo holds live credentials (Slack webhook,
-# INTEGRATION_KEY, GITHUB_PRIVATE_KEY, DATABASE_URL). A file copied into an
+# Secrets first: environment files and credentials must never be copied into an
 # image stays in that layer even if a later step deletes it.
 **/.env
 **/.env.*

@@ -113,20 +113,16 @@ model Board {
 }
 
 enum IntegrationProvider {
-  SLACK
   GITHUB
 }
 
-// A board's connection to an outside service. `config` holds the provider's
-// secret (a Slack webhook URL) encrypted at rest — never returned to a client.
+// A board's connection to a GitHub repository.
 model BoardIntegration {
   id             String              @id @default(uuid())
   boardId        String
   provider       IntegrationProvider
-  // Provider secret, encrypted (Slack). Null for providers that need none.
-  config         String?
   // Queryable public identifier: "owner/repo" for GitHub, so an incoming
-  // webhook can find its board. Null for Slack.
+  // webhook can find its board.
   externalId     String?
   installationId Int?
   // GitHub only: also create a GitHub issue when a card is created here.

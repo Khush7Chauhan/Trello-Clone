@@ -242,16 +242,13 @@ export const moveIssue = (input: { issueId: string; sectionId: string; position?
   request<Issue>("/issue/move", { method: "PUT", body: JSON.stringify(input) });
 
 // --- Integrations -----------------------------------------------------------
-// The provider credential never leaves the server; `hint` is a masked tail.
 
-export type IntegrationProvider = "SLACK" | "GITHUB";
+export type IntegrationProvider = "GITHUB";
 export type IntegrationStatus = {
   provider: IntegrationProvider;
   connected: boolean;
   enabled: boolean;
   label: string | null;
-  hint: string | null;
-  /** GitHub: "owner/repo". Slack: null — its identifier is the secret. */
   externalId: string | null;
   mirrorIssues: boolean;
   /** GitHub: false when the App is not installed there, so writes are impossible. */
@@ -261,15 +258,6 @@ export type IntegrationStatus = {
 };
 
 export const getIntegrations = (boardId: string) => request<IntegrationStatus[]>(`/board/${boardId}/integrations`);
-
-export const connectSlack = (boardId: string, input: { webhookUrl: string; label?: string }) =>
-  request<IntegrationStatus[]>(`/board/${boardId}/integration/slack`, { method: "PUT", body: JSON.stringify(input) });
-
-export const testSlack = (boardId: string) =>
-  request<{ ok: boolean; error: string | null; integrations: IntegrationStatus[] }>(
-    `/board/${boardId}/integration/slack/test`,
-    { method: "POST" },
-  );
 
 export const setIntegrationEnabled = (boardId: string, provider: IntegrationProvider, enabled: boolean) =>
   request<IntegrationStatus[]>(`/board/${boardId}/integration/${provider}`, {

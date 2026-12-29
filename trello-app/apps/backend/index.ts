@@ -31,19 +31,13 @@ import {
 import { mintRoomToken, publish } from "./realtime";
 import {
   parseRepoInput,
-  SLACK_WEBHOOK_PATTERN,
   boardForRepo,
-  boardLink,
   canonicalRepo,
   connectGitHub,
-  connectSlack,
   disconnect,
-  escapeSlack,
   listIntegrations,
-  notifyBoard,
   recordGitHub,
   repoForBoard,
-  sendSlack,
   setEnabled,
   setMirrorIssues,
 } from "./integrations";
@@ -55,7 +49,6 @@ import {
   listOpenPullRequests,
   setGitHubIssueState,
 } from "./github-app";
-import { encryptionAvailable } from "./secrets";
 import { hashResetToken, inviteEmail, passwordResetEmail } from "./mail";
 
 /** Fail at boot, not on the first request that needs the value. */
@@ -360,7 +353,6 @@ async function moveIssueTo(
   opts: {
     position?: number;
     enforceRules: boolean;
-    reason?: string;
     /**
      * The GitHub issue number whose event caused this move. Only that issue's
      * own state is left alone; a move caused by a *pull request* still closes
@@ -395,12 +387,6 @@ async function moveIssueTo(
   const updated = toIssueDto(await prisma.issue.findUniqueOrThrow({ relationLoadStrategy: "join", where: { id: issueId }, select: issueSelect }));
   publish(updated.boardId, { type: "issue_moved", issue: updated });
   if (issue.sectionId !== sectionId) {
-    const why = opts.reason ? ` — ${escapeSlack(opts.reason)}` : "";
-    // The title links to the board, so the message is one click from the work.
-    notifyBoard(
-      updated.boardId,
-      `${updated.key} · ${boardLink(updated.boardId, updated.title)} moved ${escapeSlack(issue.section.title)} → ${escapeSlack(target.title)}${why}`,
-    );
     // Dragging a mirrored card into Done closes its GitHub issue (and out of
     // Done, back into a workflow column, reopens it). Two guards: the event
     // that came from this very issue is not echoed back, and a move into a
@@ -994,7 +980,7 @@ app.post("/issue", requireAuth, async (req, res) => {
   // Answers 404 for a non-member, as requireMember does.
   const section = await prisma.section.findFirst({
     where: { id: body.sectionId, board: { organization: { members: { some: { userId: auth(req) } } } } },
-    select: { boardId: true, title: true },
+    select: { boardId: true },
   });
   if (!section) throw new HttpError(404, "Not found");
 
@@ -1005,10 +991,6 @@ app.post("/issue", requireAuth, async (req, res) => {
     description: body.description ?? null,
   });
   publish(issue.boardId, { type: "issue_added", issue });
-  notifyBoard(
-    issue.boardId,
-    `${issue.key} · New card in *${escapeSlack(section.title)}*: ${boardLink(issue.boardId, issue.title)}`,
-  );
   // If the board mirrors to GitHub, the issue is created there too. Off the
   // response path: the card already exists, and GitHub must not delay it.
   void mirrorCardToGitHub(issue);
@@ -1305,7 +1287,7 @@ app.delete("/issue/:issueId", requireAuth, async (req, res) => {
   const existing = await prisma.issue.findFirst({
     relationLoadStrategy: "join",
     where: { id: issueId, board: { organization: { members: { some: { userId: auth(req) } } } } },
-    select: { boardId: true, githubNumber: true, number: true, title: true, board: { select: { keyPrefix: true } } },
+    select: { boardId: true, githubNumber: true },
   });
   if (!existing) throw new HttpError(404, "Not found");
   // GitHub first: a refusal there keeps the card, rather than orphaning the issue.
@@ -1315,20 +1297,6 @@ app.delete("/issue/:issueId", requireAuth, async (req, res) => {
   // not a 404.
   await prisma.issue.deleteMany({ where: { id: issueId } });
   publish(existing.boardId, { type: "issue_deleted", issueId });
-  // The channel hears about a card arriving and moving; it must hear about it
-  // going too, and what happened to its GitHub issue in the same breath.
-  const githubNote =
-    github === null
-      ? ""
-      : github.outcome === "deleted"
-        ? ` — GitHub issue #${github.number} deleted too`
-        : github.outcome === "closed"
-          ? ` — GitHub issue #${github.number} closed`
-          : ` — GitHub issue #${github.number} left as it is`;
-  notifyBoard(
-    existing.boardId,
-    `${issueKey(existing.board.keyPrefix, existing.number)} · Deleted: ${escapeSlack(existing.title)}${githubNote} (${boardLink(existing.boardId, "board")})`,
-  );
   res.json({ github });
 });
 
@@ -1405,18 +1373,9 @@ app.delete("/comment/:commentId", requireAuth, async (req, res) => {
 });
 
 // --- Integrations -----------------------------------------------------------
-// A board's own Slack connection. The webhook URL is a credential: it is
-// encrypted at rest and never sent back — the UI gets a masked hint instead.
-
-const slackConnect = z.object({
-  webhookUrl: z.string().regex(SLACK_WEBHOOK_PATTERN, "Must be a https://hooks.slack.com/services/… URL"),
-  label: z.string().max(80).optional(),
-});
-
-/** Integrations are org-wide plumbing, so only admins may change them. */
+/** Only organization admins may change a board integration. */
 async function requireBoardAdmin(req: Request, boardId: string) {
   await requireMember(auth(req), await orgOfBoard(boardId), { admin: true });
-  if (!encryptionAvailable) throw new HttpError(503, "INTEGRATION_KEY is not configured on the server");
 }
 
 app.get("/board/:boardId/integrations", requireAuth, async (req, res) => {
@@ -1424,33 +1383,6 @@ app.get("/board/:boardId/integrations", requireAuth, async (req, res) => {
   // Side by side, not in sequence; a refused membership discards the list.
   const [, integrations] = await Promise.all([requireBoardMember(auth(req), boardId), listIntegrations(boardId)]);
   res.json(integrations);
-});
-
-app.put("/board/:boardId/integration/slack", requireAuth, async (req, res) => {
-  const { boardId } = parse(boardIdParam, req.params, "URL parameters");
-  const body = parse(slackConnect, req.body, "body");
-  await requireBoardAdmin(req, boardId);
-
-  await connectSlack(boardId, body.webhookUrl, body.label?.trim() || null);
-  res.json(await listIntegrations(boardId));
-});
-
-app.post("/board/:boardId/integration/slack/test", requireAuth, async (req, res) => {
-  const { boardId } = parse(boardIdParam, req.params, "URL parameters");
-  await requireBoardAdmin(req, boardId);
-
-  const board = await prisma.board.findUnique({ where: { id: boardId }, select: { title: true } });
-  const result = await sendSlack(boardId, `✅ *${escapeSlack(board?.title ?? "This board")}* is connected to this channel.`);
-  // "Nothing was sent" must never be reported as a delivery.
-  const error =
-    result.status === "failed"
-      ? result.error
-      : result.status === "skipped"
-        ? result.reason === "paused"
-          ? "Slack is paused for this board — resume it first"
-          : "Slack is not connected to this board"
-        : null;
-  res.json({ ok: result.status === "sent", error, integrations: await listIntegrations(boardId) });
 });
 
 const githubConnect = z.object({
@@ -1569,7 +1501,7 @@ app.patch("/board/:boardId/integration/github/mirror", requireAuth, async (req, 
 
 app.patch("/board/:boardId/integration/:provider", requireAuth, async (req, res) => {
   const { boardId } = parse(boardIdParam, req.params, "URL parameters");
-  const { provider } = parse(z.object({ provider: z.enum(["SLACK", "GITHUB"]) }), req.params, "URL parameters");
+  const { provider } = parse(z.object({ provider: z.enum(["GITHUB"]) }), req.params, "URL parameters");
   const body = parse(z.object({ enabled: z.boolean() }), req.body, "body");
   await requireBoardAdmin(req, boardId);
 
@@ -1579,7 +1511,7 @@ app.patch("/board/:boardId/integration/:provider", requireAuth, async (req, res)
 
 app.delete("/board/:boardId/integration/:provider", requireAuth, async (req, res) => {
   const { boardId } = parse(boardIdParam, req.params, "URL parameters");
-  const { provider } = parse(z.object({ provider: z.enum(["SLACK", "GITHUB"]) }), req.params, "URL parameters");
+  const { provider } = parse(z.object({ provider: z.enum(["GITHUB"]) }), req.params, "URL parameters");
   await requireBoardAdmin(req, boardId);
 
   await disconnect(boardId, provider);
@@ -1713,7 +1645,7 @@ async function moveCardOnBoard(boardId: string, move: CardMove): Promise<void> {
     return;
   }
   // No echoOfIssue: a merged pull request SHOULD close the card's linked issue.
-  await moveIssueTo(match.id, target.id, { enforceRules: false, reason: move.reason });
+  await moveIssueTo(match.id, target.id, { enforceRules: false });
   await recordGitHub(boardId, null);
   console.log(`[github] ${move.key} → ${move.kind} (${move.reason})`);
 }
@@ -1749,10 +1681,6 @@ async function applyIssuePlan(boardId: string, plan: IssuePlan): Promise<void> {
       githubNumber: plan.number,
     });
     publish(boardId, { type: "issue_added", issue: card });
-    notifyBoard(
-      boardId,
-      `${card.key} · New card from GitHub issue #${plan.number} by ${escapeSlack(plan.author)}: ${boardLink(boardId, card.title)}`,
-    );
     await recordGitHub(boardId, null);
     console.log(`[github] issue #${plan.number} → new card ${card.key}`);
     return;
@@ -1768,10 +1696,6 @@ async function applyIssuePlan(boardId: string, plan: IssuePlan): Promise<void> {
     // and this echo arriving second is not an error.
     await prisma.issue.deleteMany({ where: { id: existing.id } });
     publish(boardId, { type: "issue_deleted", issueId: existing.id });
-    notifyBoard(
-      boardId,
-      `${issueKey(existing.board.keyPrefix, existing.number)} · Deleted because GitHub issue #${plan.number} was deleted: ${escapeSlack(existing.title)} (${boardLink(boardId, "board")})`,
-    );
     await recordGitHub(boardId, null);
     return;
   }
@@ -1807,7 +1731,7 @@ async function applyIssuePlan(boardId: string, plan: IssuePlan): Promise<void> {
     console.warn(`[github] issue #${plan.number}: the board has no ${plan.kind} column`);
     return;
   }
-  await moveIssueTo(existing.id, target.id, { enforceRules: false, reason: plan.reason, echoOfIssue: plan.number });
+  await moveIssueTo(existing.id, target.id, { enforceRules: false, echoOfIssue: plan.number });
   await recordGitHub(boardId, null);
 }
 

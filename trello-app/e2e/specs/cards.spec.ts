@@ -129,10 +129,9 @@ test("a card opens its issue page by pointer and by keyboard", async ({ page, ap
   await expect(page.getByText("No comments yet.")).toBeVisible();
   await expect(page.getByText("Nobody yet.")).toBeVisible();
   await expect(page.getByText("No labels.")).toBeVisible();
-  // The E2E stack runs with no GitHub app and no Slack webhook. The page has to
+  // The E2E stack runs with no GitHub app. The page has to
   // say so plainly instead of offering links it cannot honour.
   await expect(page.getByText("No repository linked to this board.")).toBeVisible();
-  await expect(page.getByText("No Slack channel connected.")).toBeVisible();
 
   await page.getByRole("link", { name: "Back to board" }).click();
   await expect(page).toHaveURL(new RegExp(`/boards/${board.id}$`));

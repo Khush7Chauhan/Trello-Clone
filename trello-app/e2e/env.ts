@@ -31,5 +31,3 @@ export const TEST_DATABASE_URL = "postgresql://trello:trello@localhost:5433/trel
 /** Test-only secrets. Real ones never appear here; these exist so the stack boots. */
 export const JWT_SECRET = "e2e-jwt-secret-not-used-anywhere-else";
 export const WS_INTERNAL_TOKEN = "e2e-ws-internal-token";
-/** Exactly 64 hex characters, or secrets.ts disables encryption and integration routes 503. */
-export const INTEGRATION_KEY = "0".repeat(63) + "1";

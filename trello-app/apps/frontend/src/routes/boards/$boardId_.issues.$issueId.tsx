@@ -1,7 +1,7 @@
 /** src/routes/boards/$boardId_.issues.$issueId.tsx -> "/boards/$boardId/issues/$issueId" */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
-import { ArrowLeft, ExternalLink, Hash, Plus, Trash2, X } from "lucide-react";
+import { ArrowLeft, ExternalLink, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { AppNavbar } from "@/components/app/app-navbar";
@@ -17,8 +17,8 @@ import {
   createLabel,
   deleteIssue,
   deleteLabel,
-  getIntegrations,
   getIssue,
+  getIntegrations,
   getLabels,
   getMembers,
   removeAssignee,
@@ -52,8 +52,6 @@ function IssuePage() {
   // The panels below need these too, and they depend on the board alone, so
   // they start now rather than after the issue has arrived.
   useQuery({ queryKey: ["labels", boardId], queryFn: () => getLabels(boardId) });
-  useQuery({ queryKey: ["integrations", boardId], queryFn: () => getIntegrations(boardId) });
-
   // Refresh the board behind this page, so a change here shows there on return.
   const refreshBoard = () => queryClient.invalidateQueries({ queryKey: ["sections", boardId] });
   const setIssue = (next: IssueDetail) => queryClient.setQueryData(key, next);
@@ -483,9 +481,6 @@ function Labels({
 }
 
 function Links({ issue, boardId }: { issue: IssueDetail; boardId: string }) {
-  const { data: integrations } = useQuery({ queryKey: ["integrations", boardId], queryFn: () => getIntegrations(boardId) });
-  const slack = integrations?.find((i) => i.provider === "SLACK");
-
   return (
     <Section title="Elsewhere">
       <div className="flex flex-col gap-1.5 text-xs">
@@ -503,15 +498,6 @@ function Links({ issue, boardId }: { issue: IssueDetail; boardId: string }) {
           <p className="text-text-subtlest px-2">
             {issue.repository ? "Not mirrored to GitHub." : "No repository linked to this board."}
           </p>
-        )}
-
-        {slack?.connected ? (
-          <p className="text-text-subtle flex items-center gap-1.5 px-2 py-1.5">
-            <Hash className="size-3.5" />
-            Updates go to {slack.label ?? "Slack"}
-          </p>
-        ) : (
-          <p className="text-text-subtlest px-2">No Slack channel connected.</p>
         )}
 
         <Link
