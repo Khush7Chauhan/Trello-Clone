@@ -149,10 +149,8 @@ export type InviteResult = {
   email: string;
   role: "ADMIN" | "MEMBER";
   expiresAt: string;
-  emailed: boolean;
-  emailError?: string;
-  /** Only present when the mail did not go out, so the invite is still usable. */
-  link?: string;
+  link: string;
+  token: string;
 };
 
 /**
@@ -223,14 +221,6 @@ async function request<T>(path: string, init: { method?: string; body?: string }
 }
 
 export const getInvite = (token: string) => request<InviteDetails>(`/invite/${token}`);
-
-/** Always answers the same way; whether the address has an account is not for the caller to learn. */
-export const forgotPassword = (email: string) =>
-  request<{ ok: boolean }>("/password/forgot", { method: "POST", body: JSON.stringify({ email }) });
-
-/** Sets the password behind a reset link and signs the person in. */
-export const resetPassword = (input: { token: string; password: string }) =>
-  request<AuthResponse>("/password/reset", { method: "POST", body: JSON.stringify(input) });
 
 /** The whole board in one round trip, plus the tab's room token for the socket relay. */
 export const getSections = (boardId: string) => request<BoardData>(`/sections?boardId=${boardId}`);

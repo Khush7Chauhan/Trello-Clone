@@ -4,7 +4,6 @@ import cors from "cors";
 import jwt from "jsonwebtoken";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { Resend } from "resend";
 import { prisma } from "db/client";
 import {
   RecentDeliveries,
@@ -49,7 +48,6 @@ import {
   listOpenPullRequests,
   setGitHubIssueState,
 } from "./github-app";
-import { hashResetToken, inviteEmail, passwordResetEmail } from "./mail";
 
 /** Fail at boot, not on the first request that needs the value. */
 function requireEnv(name: string): string {
@@ -64,7 +62,6 @@ function requireEnv(name: string): string {
 const JWT_SECRET = requireEnv("JWT_SECRET");
 const PORT = Number(process.env.PORT ?? 3001);
 const APP_URL = process.env.APP_URL ?? "http://localhost:5173";
-const INVITE_FROM = process.env.INVITE_FROM ?? "onboarding@resend.dev";
 const TOKEN_TTL = "7d";
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -74,11 +71,6 @@ if (!GITHUB_WEBHOOK_SECRET) {
 }
 
 const POSITION_GAP = 1000;
-
-const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY) : null;
-if (!resend) {
-  console.warn("RESEND_API_KEY not set — POST /invite will return the invite link instead of emailing it.");
-}
 
 type Role = "ADMIN" | "MEMBER";
 
@@ -567,12 +559,6 @@ app.post("/invite", requireAuth, async (req, res) => {
     if (existing) throw new HttpError(409, "That user is already a member of this organization");
   }
 
-  const [org, inviter] = await Promise.all([
-    prisma.organization.findUnique({ where: { id: orgId }, select: { name: true } }),
-    prisma.user.findUnique({ where: { id: auth(req) }, select: { email: true } }),
-  ]);
-  if (!org || !inviter) throw new HttpError(404, "Not found");
-
   const invite = await prisma.invite.create({
     // 32 random bytes: the token is the only secret protecting /accept.
     data: {
@@ -587,30 +573,13 @@ app.post("/invite", requireAuth, async (req, res) => {
 
   const link = `${APP_URL}/accept-invite?token=${invite.token}`;
 
-  let emailed = false;
-  let emailError: string | null = null;
-  if (resend) {
-    const mail = inviteEmail({
-      orgName: org.name,
-      invitedBy: inviter.email,
-      link,
-      expiresInDays: INVITE_TTL_MS / (24 * 60 * 60 * 1000),
-    });
-    const { error } = await resend.emails.send({ from: INVITE_FROM, to: email, ...mail });
-    if (error) emailError = error.message;
-    else emailed = true;
-  }
-
   res.status(201).json({
     id: invite.id,
     email: invite.email,
     role: invite.role,
     expiresAt: invite.expiresAt,
-    emailed,
-    ...(emailError ? { emailError } : {}),
-    // Only surfaced when the mail did not go out, so the flow stays usable
-    // before RESEND_API_KEY is configured.
-    ...(emailed ? {} : { link }),
+    link,
+    token: invite.token,
   });
 });
 
@@ -674,75 +643,6 @@ app.post("/accept", requireAuth, async (req, res) => {
   });
 
   res.status(201).json(member);
-});
-
-// --- Forgot password --------------------------------------------------------
-
-const RESET_TTL_MS = 60 * 60 * 1000;
-
-app.post("/password/forgot", async (req, res) => {
-  const { email } = parse(z.object({ email: z.email() }), req.body, "body");
-  // Answer first, and identically for every address: this route must not say
-  // which addresses have accounts, and a reply that waits on the mail provider
-  // would say it by its timing. From here a failure can only be logged.
-  res.status(202).json({ ok: true });
-
-  try {
-    const user = await prisma.user.findFirst({
-      where: { email: { equals: email, mode: "insensitive" } },
-      select: { id: true, email: true },
-    });
-    if (!user) return;
-
-    // 32 random bytes: the token is the only secret protecting the reset. Only
-    // its hash is stored, and asking again replaces any link still unused.
-    const token = randomBytes(32).toString("hex");
-    await prisma.$transaction([
-      prisma.passwordReset.deleteMany({ where: { userId: user.id, usedAt: null } }),
-      prisma.passwordReset.create({
-        data: { userId: user.id, tokenHash: hashResetToken(token), expiresAt: new Date(Date.now() + RESET_TTL_MS) },
-      }),
-    ]);
-
-    const link = `${APP_URL}/reset-password?token=${token}`;
-    if (!resend) {
-      // Unlike an invitation, the link is never returned to the caller: that
-      // would hand anyone who can type an address the account behind it. The
-      // server log is the only place it goes on a deployment without mail.
-      console.warn(`[password] no mail provider — reset link for ${user.email}: ${link}`);
-      return;
-    }
-    const mail = passwordResetEmail({ link, expiresInMinutes: RESET_TTL_MS / 60_000 });
-    const { error } = await resend.emails.send({ from: INVITE_FROM, to: user.email, ...mail });
-    if (error) console.error(`[password] reset mail to ${user.email} failed: ${error.message}`);
-  } catch (err) {
-    console.error("[password] forgot failed:", err);
-  }
-});
-
-app.post("/password/reset", async (req, res) => {
-  const { token, password } = parse(
-    z.object({ token: z.string().regex(/^[0-9a-f]{64}$/), password: credentials.shape.password }),
-    req.body,
-    "body",
-  );
-  const reset = await prisma.passwordReset.findUnique({
-    where: { tokenHash: hashResetToken(token) },
-    select: { id: true, userId: true, expiresAt: true, usedAt: true },
-  });
-  if (!reset) throw new HttpError(404, "That reset link is not valid");
-  if (reset.usedAt) throw new HttpError(409, "That reset link has already been used");
-  if (reset.expiresAt < new Date()) throw new HttpError(410, "That reset link has expired");
-
-  const passwordHash = await Bun.password.hash(password);
-  const user = await prisma.$transaction(async (tx) => {
-    // Guarded write: two submissions of the same link, one winner.
-    const claimed = await tx.passwordReset.updateMany({ where: { id: reset.id, usedAt: null }, data: { usedAt: new Date() } });
-    if (claimed.count === 0) throw new HttpError(409, "That reset link has already been used");
-    return tx.user.update({ where: { id: reset.userId }, data: { passwordHash }, select: { id: true, email: true } });
-  });
-  // Signed in on the spot: the person just proved they own the mailbox.
-  res.json({ token: signToken(user.id), user });
 });
 
 app.delete("/membership", requireAuth, async (req, res) => {

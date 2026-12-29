@@ -1,6 +1,6 @@
 /** src/routes/accept-invite.tsx -> "/accept-invite"
  *
- * Where the emailed invitation link lands. The backend mints
+ * Where the copied invitation link lands. The backend mints
  * APP_URL/accept-invite?token=… and, once asked, says what the link is
  * about: the workspace, the address it was issued to, and whether that
  * address already has an account.
@@ -91,7 +91,7 @@ function AcceptInvite() {
           {!token && (
             <>
               <p className="text-sm text-[#44546F]">
-                This invitation link is missing its token. Ask for the invitation to be sent again.
+                This invitation link is missing its token. Ask for a new invitation link.
               </p>
               <Link to="/boards" className="text-sm text-[#0C66E4] underline">
                 Go to your boards
@@ -159,7 +159,7 @@ function AcceptInvite() {
                 </Button>
               )}
               {/* Always a way out. Leaving drops the parked invitation, so it
-                  cannot capture the next sign-in; the link in the mail still
+                  cannot capture the next sign-in; the shared link still
                   works whenever the right person opens it. */}
               <Link
                 to="/boards"

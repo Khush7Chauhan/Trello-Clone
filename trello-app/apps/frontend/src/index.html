@@ -18,7 +18,7 @@
           // the toggle lives behind login — so they never get the class, but
           // the preference survives for the boards afterwards.
           document.documentElement.dataset.themePreference = dark ? "dark" : "light";
-          var lightOnly = new RegExp("^/(signin|signup|accept-invite|forgot-password|reset-password)(/|$)").test(location.pathname);
+          var lightOnly = new RegExp("^/(signin|signup|accept-invite)(/|$)").test(location.pathname);
           if (dark && !lightOnly) document.documentElement.classList.add("dark");
         } catch (e) {
           /* private mode: fall through to the light default */

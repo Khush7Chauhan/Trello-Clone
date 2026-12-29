@@ -230,9 +230,10 @@ export const test = base.extend<Fixtures>({
     // board the same way a real one does.
     const invited = await api.invite(org.id, second.email);
     if (!invited.ok()) throw new Error(`invite failed: ${invited.status()} ${await invited.text()}`);
-    const { link } = (await invited.json()) as { link?: string };
-    const token = link ? new URL(link).searchParams.get("token") : null;
-    if (!token) throw new Error("invite response carried no usable link — is RESEND_API_KEY set in the E2E env?");
+    const { token, link } = (await invited.json()) as { token?: string; link?: string };
+    if (!token || !link || new URL(link).searchParams.get("token") !== token) {
+      throw new Error("invite response did not include a matching link and token");
+    }
     const accepted = await request.post(`${API_URL}/accept`, {
       headers: { Authorization: `Bearer ${second.token}`, "Content-Type": "application/json" },
       data: { token },

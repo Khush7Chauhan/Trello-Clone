@@ -90,13 +90,11 @@ export default defineConfig({
         // frontend bug.
         APP_URL: BASE_URL,
         WS_INTERNAL_URL: `http://localhost:${WS_INTERNAL_PORT}`,
-        // Left unset on purpose: no spec may reach the real GitHub or Resend.
+        // Left unset on purpose: no spec may reach the real GitHub.
         // Each feature degrades to a warning, which the specs assert against.
         GITHUB_APP_ID: "",
         GITHUB_PRIVATE_KEY: "",
         GITHUB_WEBHOOK_SECRET: "e2e-github-webhook-secret",
-        RESEND_API_KEY: "",
-        INVITE_FROM: "",
       },
     },
     {

@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import { signin } from "@/lib/api";
 import { Card, CardContent } from "@/components/ui/card";
 import { useLightOnly } from "@/components/theme-provider";
@@ -113,9 +113,6 @@ function Signin() {
               <p className="text-center text-sm text-destructive">{mutation.error.message}</p>
             )}
 
-            <Link to="/forgot-password" className="text-center text-xs text-[#0C66E4] hover:underline">
-              Forgot password?
-            </Link>
           </form>
 
           <div className="border-t pt-5">

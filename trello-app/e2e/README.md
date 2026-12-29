@@ -72,11 +72,11 @@ without specs seeing each other's rows.
 
 ## What the E2E environment deliberately lacks
 
-`GITHUB_APP_ID`, `GITHUB_PRIVATE_KEY` and `RESEND_API_KEY` are empty on purpose, so **no spec can
+`GITHUB_APP_ID` and `GITHUB_PRIVATE_KEY` are empty on purpose, so **no spec can
 reach a real third party**. Two consequences the specs rely on:
 
-- `POST /invite` returns the invite link in the response body instead of emailing it. That is how the
-  `teammate` fixture accepts an invitation.
+- `POST /invite` returns an invite link and token for the copy-link flow. That is how the `teammate`
+  fixture accepts an invitation.
 - GitHub integration reports `canWrite: false`. Integration specs assert on that degraded state rather
   than on a real repository.
 
