@@ -1404,6 +1404,450 @@ app.delete("/comment/:commentId", requireAuth, async (req, res) => {
   res.status(204).end();
 });
 
+// --- Integrations -----------------------------------------------------------
+// A board's own Slack connection. The webhook URL is a credential: it is
+// encrypted at rest and never sent back — the UI gets a masked hint instead.
+
+const slackConnect = z.object({
+  webhookUrl: z.string().regex(SLACK_WEBHOOK_PATTERN, "Must be a https://hooks.slack.com/services/… URL"),
+  label: z.string().max(80).optional(),
+});
+
+/** Integrations are org-wide plumbing, so only admins may change them. */
+async function requireBoardAdmin(req: Request, boardId: string) {
+  await requireMember(auth(req), await orgOfBoard(boardId), { admin: true });
+  if (!encryptionAvailable) throw new HttpError(503, "INTEGRATION_KEY is not configured on the server");
+}
+
+app.get("/board/:boardId/integrations", requireAuth, async (req, res) => {
+  const { boardId } = parse(boardIdParam, req.params, "URL parameters");
+  // Side by side, not in sequence; a refused membership discards the list.
+  const [, integrations] = await Promise.all([requireBoardMember(auth(req), boardId), listIntegrations(boardId)]);
+  res.json(integrations);
+});
+
+app.put("/board/:boardId/integration/slack", requireAuth, async (req, res) => {
+  const { boardId } = parse(boardIdParam, req.params, "URL parameters");
+  const body = parse(slackConnect, req.body, "body");
+  await requireBoardAdmin(req, boardId);
+
+  await connectSlack(boardId, body.webhookUrl, body.label?.trim() || null);
+  res.json(await listIntegrations(boardId));
+});
+
+app.post("/board/:boardId/integration/slack/test", requireAuth, async (req, res) => {
+  const { boardId } = parse(boardIdParam, req.params, "URL parameters");
+  await requireBoardAdmin(req, boardId);
+
+  const board = await prisma.board.findUnique({ where: { id: boardId }, select: { title: true } });
+  const result = await sendSlack(boardId, `✅ *${escapeSlack(board?.title ?? "This board")}* is connected to this channel.`);
+  // "Nothing was sent" must never be reported as a delivery.
+  const error =
+    result.status === "failed"
+      ? result.error
+      : result.status === "skipped"
+        ? result.reason === "paused"
+          ? "Slack is paused for this board — resume it first"
+          : "Slack is not connected to this board"
+        : null;
+  res.json({ ok: result.status === "sent", error, integrations: await listIntegrations(boardId) });
+});
+
+const githubConnect = z.object({
+  repository: z
+    .string()
+    .transform((raw, ctx) => {
+      const parsed = parseRepoInput(raw);
+      if (parsed === null) {
+        ctx.addIssue({ code: "custom", message: 'Must be "owner/repo" or a github.com repository URL' });
+        return z.NEVER;
+      }
+      return parsed;
+    }),
+  mirrorIssues: z.boolean().optional(),
+});
+
+app.put("/board/:boardId/integration/github", requireAuth, async (req, res) => {
+  const { boardId } = parse(boardIdParam, req.params, "URL parameters");
+  const body = parse(githubConnect, req.body, "body");
+  await requireBoardAdmin(req, boardId);
+
+  // Bound elsewhere already? Refuse rather than silently stealing the link:
+  // one repository feeding two boards would double every card. Compared in
+  // GitHub's own case-insensitive terms, so "Acme/API" cannot slip past.
+  const repository = canonicalRepo(body.repository);
+  const existing = await boardForRepo(repository);
+  if (existing && existing.boardId !== boardId) {
+    throw new HttpError(409, "That repository is already linked to another board");
+  }
+
+  // Knowing the installation is what makes writes possible; without the App
+  // credentials the link still works for incoming webhooks.
+  let installationId: number | null = null;
+  let warning: string | null = null;
+  if (githubAppConfigured) {
+    try {
+      installationId = await findInstallationForRepo(repository);
+      if (installationId === null) warning = "The GitHub App is not installed on that repository yet.";
+    } catch (err) {
+      // Leaves installationId null, which connectGitHub reads as "unknown" and
+      // does not write over a good value it already had.
+      warning = `Could not reach GitHub: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  } else {
+    warning = "GITHUB_APP_ID / GITHUB_PRIVATE_KEY are not set, so cards cannot be pushed to GitHub.";
+  }
+
+  await connectGitHub(boardId, repository, installationId, body.mirrorIssues ?? false);
+  res.json({ integrations: await listIntegrations(boardId), warning });
+});
+
+app.get("/board/:boardId/github/pulls", requireAuth, async (req, res) => {
+  const { boardId } = parse(boardIdParam, req.params, "URL parameters");
+  await requireMember(auth(req), await orgOfBoard(boardId));
+
+  const link = await repoForBoard(boardId);
+  if (!link || link.installationId === null) {
+    res.json({ repository: link?.fullName ?? null, pulls: [] });
+    return;
+  }
+  try {
+    res.json({ repository: link.fullName, pulls: await listOpenPullRequests(link.installationId, link.fullName) });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await recordGitHub(boardId, `Listing pull requests failed: ${message}`);
+    throw new HttpError(502, `GitHub: ${message}`);
+  }
+});
+
+/** Pushes an existing card to GitHub as an issue, so the repo side can see it. */
+app.post("/issue/:issueId/github", requireAuth, async (req, res) => {
+  const { issueId } = parse(issueIdParam, req.params, "URL parameters");
+  await requireMember(auth(req), await orgOfIssue(issueId));
+
+  const card = toIssueDto(await prisma.issue.findUniqueOrThrow({ relationLoadStrategy: "join", where: { id: issueId }, select: issueSelect }));
+  if (card.githubNumber !== null) throw new HttpError(409, "That card is already linked to a GitHub issue");
+
+  const link = await repoForBoard(card.boardId);
+  if (!link) throw new HttpError(409, "This board has no linked repository");
+  if (link.installationId === null) throw new HttpError(409, "The GitHub App is not installed on that repository");
+
+  try {
+    const created = await createGitHubIssue(link.installationId, link.fullName, {
+      title: card.title,
+      body: `${card.description ?? ""}\n\n---\nTracked as **${card.key}** on ${APP_URL}/boards/${card.boardId}`.trim(),
+    });
+    const updated = toIssueDto(
+      await prisma.issue.update({
+        relationLoadStrategy: "join",
+        where: { id: issueId },
+        data: { githubNumber: created.number, version: { increment: 1 } },
+        select: issueSelect,
+      }),
+    );
+    publish(updated.boardId, { type: "issue_updated", issue: updated });
+    await recordGitHub(card.boardId, null);
+    res.status(201).json({ issue: updated, url: created.htmlUrl });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await recordGitHub(card.boardId, `Creating the GitHub issue failed: ${message}`);
+    throw new HttpError(502, `GitHub: ${message}`);
+  }
+});
+
+/** The mirror flag alone — toggling it must not re-run repository binding. */
+app.patch("/board/:boardId/integration/github/mirror", requireAuth, async (req, res) => {
+  const { boardId } = parse(boardIdParam, req.params, "URL parameters");
+  const body = parse(z.object({ mirrorIssues: z.boolean() }), req.body, "body");
+  await requireBoardAdmin(req, boardId);
+
+  const link = await repoForBoard(boardId);
+  if (!link) throw new HttpError(409, "This board has no linked repository");
+  await setMirrorIssues(boardId, body.mirrorIssues);
+  res.json(await listIntegrations(boardId));
+});
+
+app.patch("/board/:boardId/integration/:provider", requireAuth, async (req, res) => {
+  const { boardId } = parse(boardIdParam, req.params, "URL parameters");
+  const { provider } = parse(z.object({ provider: z.enum(["SLACK", "GITHUB"]) }), req.params, "URL parameters");
+  const body = parse(z.object({ enabled: z.boolean() }), req.body, "body");
+  await requireBoardAdmin(req, boardId);
+
+  await setEnabled(boardId, provider, body.enabled);
+  res.json(await listIntegrations(boardId));
+});
+
+app.delete("/board/:boardId/integration/:provider", requireAuth, async (req, res) => {
+  const { boardId } = parse(boardIdParam, req.params, "URL parameters");
+  const { provider } = parse(z.object({ provider: z.enum(["SLACK", "GITHUB"]) }), req.params, "URL parameters");
+  await requireBoardAdmin(req, boardId);
+
+  await disconnect(boardId, provider);
+  res.json(await listIntegrations(boardId));
+});
+
+// --- GitHub webhooks --------------------------------------------------------
+// GitHub POSTs here for every event the App subscribes to. The order is the
+// whole design: verify the signature over the raw bytes, drop redeliveries,
+// answer inside the 10-second window GitHub allows, and only then do the work.
+
+const recentDeliveries = new RecentDeliveries();
+
+app.post("/webhooks/github", async (req, res) => {
+  const delivery = req.header("x-github-delivery") ?? "";
+  const event = req.header("x-github-event") ?? "";
+  const action = typeof req.body?.action === "string" ? req.body.action : "";
+
+  if (!GITHUB_WEBHOOK_SECRET) throw new HttpError(503, "GitHub webhook secret is not configured");
+
+  const signature = req.header("x-hub-signature-256");
+  if (!req.rawBody || !verifyGitHubSignature(GITHUB_WEBHOOK_SECRET, req.rawBody, signature)) {
+    console.warn(
+      `[github] REJECTED delivery=${delivery || "(none)"}: signature does not match GITHUB_WEBHOOK_SECRET — ` +
+        "the secret on the GitHub App page and the one in apps/backend/.env differ",
+    );
+    throw new HttpError(401, "Invalid webhook signature");
+  }
+  // Only signed (therefore GitHub-authored) requests reach the log.
+  console.log(`[github] received ${event}${action ? "." + action : ""} delivery=${delivery || "(none)"}`);
+
+  if (delivery && !recentDeliveries.add(delivery)) {
+    console.log(`[github] duplicate delivery=${delivery} ignored`);
+    res.status(202).json({ ok: true, duplicate: true });
+    return;
+  }
+  res.status(202).json({ ok: true });
+
+  // The response is gone; from here a failure can only be logged.
+  try {
+    await handleGitHubEvent(event, req.body);
+  } catch (err) {
+    console.error(`[github] ${event} ${delivery} failed:`, err);
+  }
+});
+
+/**
+ * Every event is scoped to the board its repository is bound to. A repository
+ * nobody linked is ignored — without that, a card key like ZEP-7 would be
+ * matched across every organization on the server.
+ */
+async function handleGitHubEvent(event: string, payload: unknown): Promise<void> {
+  if (event === "ping") {
+    console.log("[github] ping received — webhook URL and secret are working");
+    return;
+  }
+  if (event !== "pull_request" && event !== "issues") return;
+
+  const repoName = (payload as { repository?: { full_name?: unknown } })?.repository?.full_name;
+  if (typeof repoName !== "string") return;
+  const link = await boardForRepo(repoName);
+  if (!link) {
+    console.log(`[github] ${repoName} is not linked to a board — ignored`);
+    return;
+  }
+  if (!link.enabled) {
+    console.log(`[github] ${repoName} is linked but paused — ignored`);
+    return;
+  }
+
+  if (event === "pull_request") {
+    const parsed = pullRequestEvent.safeParse(payload);
+    if (!parsed.success) {
+      console.warn("[github] pull_request payload missing expected fields:", parsed.error.issues);
+      return;
+    }
+    const move = planMoveForPullRequest(parsed.data);
+    if (!move) {
+      console.log(`[github] pull_request ${parsed.data.action} #${parsed.data.pull_request.number}: nothing to move`);
+      return;
+    }
+    await serializedByKey(`${link.boardId}:${move.key}`, () => moveCardOnBoard(link.boardId, move));
+    return;
+  }
+
+  const parsed = issuesEvent.safeParse(payload);
+  if (!parsed.success) {
+    console.warn("[github] issues payload missing expected fields:", parsed.error.issues);
+    return;
+  }
+  const plan = planForIssue(parsed.data);
+  if (!plan) {
+    console.log(`[github] issues.${parsed.data.action} #${parsed.data.issue.number}: nothing to mirror`);
+    return;
+  }
+  await serializedByKey(`${link.boardId}:gh#${plan.number}`, () => applyIssuePlan(link.boardId, plan));
+}
+
+// Events for the same card run one after another, so "opened" then "merged"
+// arriving together cannot finish in the wrong order.
+const inFlightByKey = new Map<string, Promise<void>>();
+function serializedByKey(key: string, task: () => Promise<void>): Promise<void> {
+  const run = (inFlightByKey.get(key) ?? Promise.resolve()).then(task, task);
+  inFlightByKey.set(key, run);
+  return run.finally(() => {
+    if (inFlightByKey.get(key) === run) inFlightByKey.delete(key);
+  });
+}
+
+/** Finds the card by key WITHIN the bound board and moves it to that column kind. */
+async function moveCardOnBoard(boardId: string, move: CardMove): Promise<void> {
+  const parsed = parseIssueKey(move.key);
+  if (!parsed) return;
+  const board = await prisma.board.findUnique({ where: { id: boardId }, select: { keyPrefix: true } });
+  if (board?.keyPrefix !== parsed.prefix) {
+    console.log(`[github] ${move.key}: not a key of the linked board (${board?.keyPrefix}) — ignored`);
+    return;
+  }
+  const match = await prisma.issue.findUnique({
+    relationLoadStrategy: "join",
+    where: { boardId_number: { boardId, number: parsed.number } },
+    select: { id: true },
+  });
+  if (!match) {
+    console.warn(`[github] ${move.key}: no such card on the linked board`);
+    return;
+  }
+  const target = await prisma.section.findFirst({ where: { boardId, kind: move.kind }, select: { id: true } });
+  if (!target) {
+    console.warn(`[github] ${move.key}: the board has no ${move.kind} column`);
+    return;
+  }
+  // No echoOfIssue: a merged pull request SHOULD close the card's linked issue.
+  await moveIssueTo(match.id, target.id, { enforceRules: false, reason: move.reason });
+  await recordGitHub(boardId, null);
+  console.log(`[github] ${move.key} → ${move.kind} (${move.reason})`);
+}
+
+/** Applies a GitHub issue event to the board's cards. Idempotent, so our own echoes are harmless. */
+async function applyIssuePlan(boardId: string, plan: IssuePlan): Promise<void> {
+  const existing = await prisma.issue.findUnique({
+    relationLoadStrategy: "join",
+    where: { boardId_githubNumber: { boardId, githubNumber: plan.number } },
+    select: { ...issueSelect, section: { select: { kind: true } } },
+  });
+
+  if (plan.type === "create") {
+    // Already linked? This is the echo of an issue THIS board created. The
+    // board is the source of truth for its own card, and the body we posted
+    // carries a tracking footer — writing it back would put that footer into
+    // the user's description. So: acknowledge and change nothing.
+    if (existing) return;
+    // A fresh issue is actionable work, so it lands in To Do; Backlog is the
+    // fallback for boards where that column has been deleted.
+    const target =
+      (await prisma.section.findFirst({ where: { boardId, kind: "TODO" }, select: { id: true } })) ??
+      (await prisma.section.findFirst({ where: { boardId, kind: "BACKLOG" }, select: { id: true } }));
+    if (!target) {
+      console.warn(`[github] issue #${plan.number}: the board has no To Do or Backlog column`);
+      return;
+    }
+    const card = await createCard({
+      boardId,
+      sectionId: target.id,
+      title: plan.title,
+      description: plan.body,
+      githubNumber: plan.number,
+    });
+    publish(boardId, { type: "issue_added", issue: card });
+    notifyBoard(
+      boardId,
+      `${card.key} · New card from GitHub issue #${plan.number} by ${escapeSlack(plan.author)}: ${boardLink(boardId, card.title)}`,
+    );
+    await recordGitHub(boardId, null);
+    console.log(`[github] issue #${plan.number} → new card ${card.key}`);
+    return;
+  }
+
+  if (!existing) {
+    console.log(`[github] issue #${plan.number}: no card mirrors it — ignored`);
+    return;
+  }
+
+  if (plan.type === "delete") {
+    // deleteMany: the board may have deleted this card itself a moment ago,
+    // and this echo arriving second is not an error.
+    await prisma.issue.deleteMany({ where: { id: existing.id } });
+    publish(boardId, { type: "issue_deleted", issueId: existing.id });
+    notifyBoard(
+      boardId,
+      `${issueKey(existing.board.keyPrefix, existing.number)} · Deleted because GitHub issue #${plan.number} was deleted: ${escapeSlack(existing.title)} (${boardLink(boardId, "board")})`,
+    );
+    await recordGitHub(boardId, null);
+    return;
+  }
+
+  if (plan.type === "edit") {
+    // Write only what GitHub reports as changed. Editing an issue's body must
+    // not revert a title someone renamed on the board.
+    const data: { title?: string; description?: string | null } = {};
+    if (plan.changedTitle) data.title = plan.title;
+    if (plan.changedBody) data.description = plan.body;
+    if (Object.keys(data).length === 0) return;
+
+    const updated = toIssueDto(
+      await prisma.issue.update({
+        relationLoadStrategy: "join",
+        where: { id: existing.id },
+        data: { ...data, version: { increment: 1 } },
+        select: issueSelect,
+      }),
+    );
+    publish(boardId, { type: "issue_updated", issue: updated });
+    await recordGitHub(boardId, null);
+    return;
+  }
+
+  // plan.type === "state": closed → Done, reopened → back to To Do.
+  if (existing.section.kind === plan.kind) return; // already there; nothing to say
+  // Reopening returns a card from Done. A card parked anywhere else — in
+  // progress, or in a custom column — is where someone deliberately put it.
+  if (plan.kind === "TODO" && existing.section.kind !== "DONE") return;
+  const target = await prisma.section.findFirst({ where: { boardId, kind: plan.kind }, select: { id: true } });
+  if (!target) {
+    console.warn(`[github] issue #${plan.number}: the board has no ${plan.kind} column`);
+    return;
+  }
+  await moveIssueTo(existing.id, target.id, { enforceRules: false, reason: plan.reason, echoOfIssue: plan.number });
+  await recordGitHub(boardId, null);
+}
+
+// ---------------------------------------------------------------------------
+// Fallbacks
+// ---------------------------------------------------------------------------
+
+app.use((_req, _res, next: NextFunction) => {
+  next(new HttpError(404, "No such route"));
+});
+
+function isPrismaError(err: unknown, code: string): boolean {
+  return (
+    typeof err === "object" && err !== null && "code" in err && (err as { code: unknown }).code === code
+  );
+}
+
+app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  if (err instanceof HttpError) {
+    res.status(err.status).json({
+      error: err.message,
+      ...(err.details === undefined ? {} : { details: err.details }),
+    });
+    return;
+  }
+  // P2002 unique violation, P2025 record not found — the database enforcing a
+  // constraint the request violated, not a server fault.
+  if (isPrismaError(err, "P2002")) {
+    res.status(409).json({ error: "That record already exists" });
+    return;
+  }
+  if (isPrismaError(err, "P2025")) {
+    res.status(404).json({ error: "Not found" });
+    return;
+  }
+
+  console.error("[unhandled]", err);
+  res.status(500).json({ error: "Internal server error" });
+});
+
 app.listen(PORT, () => {
   console.log(`backend listening on http://localhost:${PORT}`);
 });
