@@ -80,8 +80,7 @@ reach a real third party**. Two consequences the specs rely on:
 - GitHub integration reports `canWrite: false`. Integration specs assert on that degraded state rather
   than on a real repository.
 
-`INTEGRATION_KEY` **is** set (64 hex characters), so Slack webhook encryption works and the
-integration routes answer instead of returning 503.
+GitHub integration tests use the app's unavailable-write state and a test-only webhook secret.
 
 ## Why the spec files are excluded from `bun test`
 

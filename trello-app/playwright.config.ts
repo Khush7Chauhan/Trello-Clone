@@ -4,7 +4,6 @@ import {
   BACKEND_PORT,
   BASE_URL,
   FRONTEND_PORT,
-  INTEGRATION_KEY,
   JWT_SECRET,
   TEST_DATABASE_URL,
   WS_INTERNAL_PORT,
@@ -86,15 +85,13 @@ export default defineConfig({
         ...sharedEnv,
         PORT: String(BACKEND_PORT),
         JWT_SECRET,
-        INTEGRATION_KEY,
         // Also the CORS origin. If it disagrees with baseURL every fetch the
         // app makes is blocked by the browser and the failure looks like a
         // frontend bug.
         APP_URL: BASE_URL,
         WS_INTERNAL_URL: `http://localhost:${WS_INTERNAL_PORT}`,
-        // Left unset on purpose: no spec may reach the real GitHub, Slack or
-        // Resend. Each feature degrades to a warning, which is what the
-        // integration specs assert against.
+        // Left unset on purpose: no spec may reach the real GitHub or Resend.
+        // Each feature degrades to a warning, which the specs assert against.
         GITHUB_APP_ID: "",
         GITHUB_PRIVATE_KEY: "",
         GITHUB_WEBHOOK_SECRET: "e2e-github-webhook-secret",

@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { AppNavbar } from "@/components/app/app-navbar";
 import { AppSidebar } from "@/components/app/app-sidebar";
 import { BoardColumn } from "@/components/app/board-column";
-import { GitHubLogo, SlackLogo } from "@/components/app/brand-icons";
+import { GitHubLogo } from "@/components/app/brand-icons";
 import { InviteDialog } from "@/components/app/invite-dialog";
 import { IssueCard } from "@/components/app/issue-card";
 import { UserAvatar } from "@/components/app/user-avatar";
@@ -370,8 +370,8 @@ function BoardDetail() {
                         : "bg-surface-subtle text-text-subtlest hover:bg-surface-hover",
                   )}
                 >
-                  {i.provider === "SLACK" ? <SlackLogo className="size-3.5" /> : <GitHubLogo className="size-3.5" />}
-                  <span className="max-w-28 truncate">{i.label ?? (i.provider === "SLACK" ? "Slack" : "GitHub")}</span>
+                  <GitHubLogo className="size-3.5" />
+                  <span className="max-w-28 truncate">{i.label ?? "GitHub"}</span>
                 </Link>
               ))}
 
