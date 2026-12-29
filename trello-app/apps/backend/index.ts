@@ -69,7 +69,7 @@ function requireEnv(name: string): string {
 }
 
 const JWT_SECRET = requireEnv("JWT_SECRET");
-const PORT = Number(process.env.PORT ?? 3000);
+const PORT = Number(process.env.PORT ?? 3001);
 const APP_URL = process.env.APP_URL ?? "http://localhost:5173";
 const INVITE_FROM = process.env.INVITE_FROM ?? "onboarding@resend.dev";
 const TOKEN_TTL = "7d";
