@@ -17,7 +17,6 @@
     "db": "*",
     "express": "^5.2.1",
     "jsonwebtoken": "^9.0.3",
-    "resend": "^6.20.0",
     "zod": "^4.4.3"
   },
   "scripts": {

@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 
-import { API_URL, TEST_DATABASE_URL } from "../env";
+import { API_URL } from "../env";
 import { test as base, expect, authenticate, signUp } from "../fixtures";
 
 /**
@@ -293,61 +293,4 @@ test("the pages in front of the login stay light for someone who chose dark, and
   await expect(visitor).toHaveURL(/\/boards$/);
   // Past the login, the person's own choice applies again.
   await expect(html).toHaveClass(/\bdark\b/);
-});
-
-/**
- * The isolated E2E database, through the app's own Prisma client. Reset
- * tokens reach a person only by mail, and this stack has no mail provider on
- * purpose, so the reset row is written here with a token the test knows.
- */
-async function testDb() {
-  process.env.DATABASE_URL = TEST_DATABASE_URL;
-  const { prisma } = await import("../../packages/db/index.ts");
-  return prisma;
-}
-
-test("forgot password: the request gives nothing away, and the mailed link sets a new password", async ({
-  visitor,
-  request,
-}) => {
-  const user = await signUp(request);
-
-  // Asking answers identically for an address nobody has and for a real one,
-  // and never carries the link: the mailbox is the only proof of ownership.
-  for (const email of [`nobody-${randomUUID()}@example.test`, user.email]) {
-    const res = await request.post(`${API_URL}/password/forgot`, { data: { email } });
-    expect(res.status()).toBe(202);
-    expect(await res.json()).toEqual({ ok: true });
-  }
-  await visitor.goto("/forgot-password");
-  await visitor.getByLabel("Email").fill(user.email);
-  await visitor.getByRole("button", { name: "Send reset link" }).click();
-  await expect(visitor.getByRole("status")).toContainText(`If ${user.email} has an account`);
-
-  // The link the mail would have carried.
-  const token = randomBytes(32).toString("hex");
-  const prisma = await testDb();
-  await prisma.passwordReset.create({
-    data: {
-      userId: user.id,
-      tokenHash: createHash("sha256").update(token).digest("hex"),
-      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
-    },
-  });
-
-  await visitor.goto(`/reset-password?token=${token}`);
-  await visitor.getByLabel(/^New password/).fill("a-brand-new-password");
-  await visitor.getByLabel(/^Confirm new password/).fill("a-brand-new-password");
-  await visitor.getByRole("button", { name: "Set new password" }).click();
-  // Signed in on the spot: the mailbox was the proof.
-  await expect(visitor).toHaveURL(/\/boards$/);
-
-  // The old password is gone, the new one works, and the link is spent.
-  const old = await request.post(`${API_URL}/signin`, { data: { email: user.email, password: user.password } });
-  expect(old.status()).toBe(401);
-  const fresh = await request.post(`${API_URL}/signin`, { data: { email: user.email, password: "a-brand-new-password" } });
-  expect(fresh.status()).toBe(200);
-  const reused = await request.post(`${API_URL}/password/reset`, { data: { token, password: "another-password-1" } });
-  expect(reused.status()).toBe(409);
-  await prisma.$disconnect();
 });

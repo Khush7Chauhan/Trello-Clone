@@ -31,19 +31,14 @@ function unusedEmail() {
 }
 
 /**
- * The accept token out of an invite response.
- *
- * RESEND_API_KEY is empty in the E2E env (playwright.config.ts), so /invite
- * returns the link instead of mailing it. That is the behaviour under test, not
- * a workaround: it is what a deployment with no mail provider does, and it is
- * the only reason the `teammate` fixture can exist at all.
+ * The accept token and copyable URL out of an invite response.
  */
 async function inviteToken(res: APIResponse): Promise<string> {
   expect(res.status()).toBe(201);
   const body = await res.json();
-  expect(body.emailed).toBe(false);
-  expect(body.link, "invite carried no link — is RESEND_API_KEY set in the E2E env?").toBeTruthy();
+  expect(body.link).toContain(`${BASE_URL}/accept-invite?token=`);
   const token = new URL(body.link).searchParams.get("token");
+  expect(body.token).toBe(token);
   expect(token).toMatch(/^[0-9a-f]{64}$/);
   return token as string;
 }
@@ -62,14 +57,14 @@ async function pageAs(browser: Browser, who: TestUser) {
 
 // --- The invite itself -------------------------------------------------------
 
-test("an invite comes back as a usable link when no mail provider is configured", async ({ anon, api, org }) => {
+test("an invite comes back as a copyable link and matching token", async ({ anon, api, org }) => {
   const invitee = await signUp(anon);
 
   const res = await api.invite(org.id, invitee.email);
   expect(res.status()).toBe(201);
   const body = await res.json();
 
-  expect(body).toMatchObject({ email: invitee.email, role: "MEMBER", emailed: false });
+  expect(body).toMatchObject({ email: invitee.email, role: "MEMBER" });
 
   // INVITE_TTL_MS is seven days. Asserted as a window rather than an instant so
   // the test is not racing the clock it is measuring.
@@ -82,6 +77,7 @@ test("an invite comes back as a usable link when no mail provider is configured"
   expect(body.link.startsWith(`${BASE_URL}/accept-invite?token=`)).toBe(true);
   const token = new URL(body.link).searchParams.get("token") as string;
   expect(token).toMatch(/^[0-9a-f]{64}$/);
+  expect(body.token).toBe(token);
 
   // A link is only worth something if it admits somebody, so redeem it.
   const accepted = await accept(anon, token, invitee);
@@ -364,17 +360,18 @@ test("the invite dialog hands back a link that admits the person it names", asyn
   await expect(dialog.getByText("They will be able to see every board in this workspace.")).toBeVisible();
 
   await dialog.getByLabel("Email address").fill(invitee.email);
-  await dialog.getByRole("button", { name: "Send invitation" }).click();
+  await dialog.getByRole("button", { name: "Create invite link" }).click();
 
-  // No RESEND_API_KEY, so the dialog falls back to showing the link itself.
-  await expect(dialog.getByText("No mail provider is configured, so send this link yourself:")).toBeVisible();
-  const link = (await dialog.locator("code").textContent()) ?? "";
+  await expect(dialog.getByText(`Share this invitation link with ${invitee.email}.`)).toBeVisible();
+  const link = await dialog.getByLabel("Invite link").inputValue();
   expect(link.startsWith(`${BASE_URL}/accept-invite?token=`)).toBe(true);
 
-  // Redeemed over the API rather than by navigating to it: the backend builds
-  // the link from APP_URL, and the SPA has no /accept-invite route to catch it
-  // yet (routeTree.gen.ts). What is under test here is that the token the
-  // dialog displays is the real one — not that the page behind it exists.
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await dialog.getByRole("button", { name: "Copy invite link" }).click();
+  await expect(dialog.getByRole("button", { name: "Copied" })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(link);
+
+  // Redeem the displayed link's token as the invited user.
   const token = new URL(link).searchParams.get("token") as string;
   const accepted = await accept(anon, token, invitee);
   expect(accepted.status()).toBe(201);
@@ -390,16 +387,20 @@ test("the invite dialog shows the refusal when the address is already a member",
 
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Email address").fill(teammate.user.email);
-  await dialog.getByRole("button", { name: "Send invitation" }).click();
+  await dialog.getByRole("button", { name: "Create invite link" }).click();
 
   // A second invite to the same person would try to create a second Member row
   // on accept. The 409 is rendered rather than swallowed, so the admin learns
-  // why nothing was sent.
+  // why the invite could not be created.
   await expect(dialog.getByText("That user is already a member of this organization")).toBeVisible();
   await expect(dialog.locator("code")).toHaveCount(0);
 });
 
-test("a MEMBER can open the invite dialog but the backend refuses the send", async ({ browser, board, teammate }) => {
+test("a MEMBER can open the invite dialog but the backend refuses link creation", async ({
+  browser,
+  board,
+  teammate,
+}) => {
   // The trigger renders for every member — the role is enforced only on the
   // server — so this is the one place a MEMBER meets the difference as a user.
   const { context, page } = await pageAs(browser, teammate.user);
@@ -409,7 +410,7 @@ test("a MEMBER can open the invite dialog but the backend refuses the send", asy
 
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Email address").fill(unusedEmail());
-  await dialog.getByRole("button", { name: "Send invitation" }).click();
+  await dialog.getByRole("button", { name: "Create invite link" }).click();
 
   await expect(dialog.getByText("Admin role required")).toBeVisible();
   await expect(dialog.locator("code")).toHaveCount(0);

@@ -5,12 +5,11 @@
  * every board in the workspace. The copy says so rather than implying the
  * invite is limited to the board it was opened from.
  *
- * The backend only emails when RESEND_API_KEY is configured; otherwise it
- * returns the accept link instead. Both outcomes are handled, so the flow works
- * on a deployment with no mail provider.
+ * Invitations are delivered as links so this flow has no email-provider
+ * dependency.
  */
 import { useMutation } from "@tanstack/react-query";
-import { Check, Copy, Link2, Send, UserPlus } from "lucide-react";
+import { Check, Copy, Link2, UserPlus } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -30,6 +29,7 @@ export function InviteDialog({ orgId, orgName }: { orgId: string; orgName: strin
   const [open, setOpen] = useState(false);
   const [email, setEmail] = useState("");
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
 
   const invite = useMutation<InviteResult, Error, { orgId: string; email: string }>({
     mutationFn: inviteMember,
@@ -38,17 +38,18 @@ export function InviteDialog({ orgId, orgName }: { orgId: string; orgName: strin
   function reset() {
     setEmail("");
     setCopied(false);
+    setCopyError(null);
     invite.reset();
   }
 
   async function copyLink(link: string) {
-    // Clipboard access needs a secure context; on plain HTTP the button would
-    // silently do nothing, so the link stays selectable text either way.
     try {
       await navigator.clipboard.writeText(link);
       setCopied(true);
-    } catch {
+      setCopyError(null);
+    } catch (error) {
       setCopied(false);
+      setCopyError(error instanceof Error ? error.message : "Clipboard access failed");
     }
   }
 
@@ -101,45 +102,32 @@ export function InviteDialog({ orgId, orgName }: { orgId: string; orgName: strin
           </div>
 
           <Button type="submit" disabled={invite.isPending || !email.trim()} className="h-10 w-full">
-            <Send className="size-4" />
-            {invite.isPending ? "Sending…" : "Send invitation"}
+            <Link2 className="size-4" />
+            {invite.isPending ? "Creating link…" : "Create invite link"}
           </Button>
         </form>
 
         {invite.isError && <p className="text-destructive mt-3 text-sm">{invite.error.message}</p>}
 
-        {invite.isSuccess && invite.data.emailed && (
-          <p className="text-success-text bg-success-subtle mt-3 flex items-center gap-2 rounded-md px-3 py-2 text-sm">
-            <Check className="size-4 shrink-0" />
-            Invitation emailed to {invite.data.email}.
-          </p>
-        )}
-
-        {invite.isSuccess && !invite.data.emailed && invite.data.link && (
+        {invite.isSuccess && (
           <div className="border-border-subtle mt-3 flex flex-col gap-2 rounded-md border p-3">
-            {/* Two different reasons land here: nothing is configured, or the
-                provider refused the send. Naming the refusal is what lets the
-                admin fix it, rather than hunting for a key that is present. */}
             <p className="text-text-subtle flex items-center gap-2 text-sm">
               <Link2 className="size-4 shrink-0" />
-              {invite.data.emailError
-                ? `The email could not be sent (${invite.data.emailError}), so send this link yourself:`
-                : "No mail provider is configured, so send this link yourself:"}
+              Share this invitation link with {invite.data.email}.
             </p>
             <div className="flex items-center gap-2">
-              <code className="bg-surface-sunken text-text-subtle min-w-0 flex-1 truncate rounded px-2 py-1.5 text-xs">
-                {invite.data.link}
-              </code>
+              <Input aria-label="Invite link" readOnly value={invite.data.link} className="min-w-0 flex-1 font-mono text-xs" />
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => copyLink(invite.data.link!)}
+                onClick={() => copyLink(invite.data.link)}
                 className="h-8 shrink-0"
               >
                 {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-                {copied ? "Copied" : "Copy"}
+                {copied ? "Copied" : "Copy invite link"}
               </Button>
             </div>
+            {copyError && <p role="alert" className="text-destructive text-xs">Could not copy the link: {copyError}</p>}
           </div>
         )}
       </DialogContent>

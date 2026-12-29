@@ -11,8 +11,6 @@
 import { Route as rootRouteImport } from './routes/__root';
 import { Route as IndexRouteImport } from './routes/index';
 import { Route as AcceptInviteRouteImport } from './routes/accept-invite';
-import { Route as ForgotPasswordRouteImport } from './routes/forgot-password';
-import { Route as ResetPasswordRouteImport } from './routes/reset-password';
 import { Route as BoardsIndexRouteImport } from './routes/boards/index';
 import { Route as BoardsBoardIdRouteImport } from './routes/boards/$boardId';
 import { Route as SigninIndexRouteImport } from './routes/signin/index';
@@ -29,16 +27,6 @@ const IndexRoute = IndexRouteImport.update({
 const AcceptInviteRoute = AcceptInviteRouteImport.update({
   id: '/accept-invite',
   path: '/accept-invite',
-  getParentRoute: () => rootRouteImport,
-} as any);
-const ForgotPasswordRoute = ForgotPasswordRouteImport.update({
-  id: '/forgot-password',
-  path: '/forgot-password',
-  getParentRoute: () => rootRouteImport,
-} as any);
-const ResetPasswordRoute = ResetPasswordRouteImport.update({
-  id: '/reset-password',
-  path: '/reset-password',
   getParentRoute: () => rootRouteImport,
 } as any);
 const BoardsIndexRoute = BoardsIndexRouteImport.update({
@@ -82,8 +70,6 @@ const BoardsBoardIdIssuesIssueIdRoute =
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute;
   '/accept-invite': typeof AcceptInviteRoute;
-  '/forgot-password': typeof ForgotPasswordRoute;
-  '/reset-password': typeof ResetPasswordRoute;
   '/boards/$boardId': typeof BoardsBoardIdRoute;
   '/boards/': typeof BoardsIndexRoute;
   '/signin/': typeof SigninIndexRoute;
@@ -95,8 +81,6 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute;
   '/accept-invite': typeof AcceptInviteRoute;
-  '/forgot-password': typeof ForgotPasswordRoute;
-  '/reset-password': typeof ResetPasswordRoute;
   '/boards/$boardId': typeof BoardsBoardIdRoute;
   '/boards': typeof BoardsIndexRoute;
   '/signin': typeof SigninIndexRoute;
@@ -109,8 +93,6 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport;
   '/': typeof IndexRoute;
   '/accept-invite': typeof AcceptInviteRoute;
-  '/forgot-password': typeof ForgotPasswordRoute;
-  '/reset-password': typeof ResetPasswordRoute;
   '/boards/$boardId': typeof BoardsBoardIdRoute;
   '/boards/': typeof BoardsIndexRoute;
   '/signin/': typeof SigninIndexRoute;
@@ -124,8 +106,6 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/accept-invite'
-    | '/forgot-password'
-    | '/reset-password'
     | '/boards/$boardId'
     | '/boards/'
     | '/signin/'
@@ -137,8 +117,6 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/accept-invite'
-    | '/forgot-password'
-    | '/reset-password'
     | '/boards/$boardId'
     | '/boards'
     | '/signin'
@@ -150,8 +128,6 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/accept-invite'
-    | '/forgot-password'
-    | '/reset-password'
     | '/boards/$boardId'
     | '/boards/'
     | '/signin/'
@@ -164,8 +140,6 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute;
   AcceptInviteRoute: typeof AcceptInviteRoute;
-  ForgotPasswordRoute: typeof ForgotPasswordRoute;
-  ResetPasswordRoute: typeof ResetPasswordRoute;
   BoardsBoardIdRoute: typeof BoardsBoardIdRoute;
   BoardsIndexRoute: typeof BoardsIndexRoute;
   SigninIndexRoute: typeof SigninIndexRoute;
@@ -189,20 +163,6 @@ declare module '@tanstack/react-router' {
       path: '/accept-invite';
       fullPath: '/accept-invite';
       preLoaderRoute: typeof AcceptInviteRouteImport;
-      parentRoute: typeof rootRouteImport;
-    };
-    '/forgot-password': {
-      id: '/forgot-password';
-      path: '/forgot-password';
-      fullPath: '/forgot-password';
-      preLoaderRoute: typeof ForgotPasswordRouteImport;
-      parentRoute: typeof rootRouteImport;
-    };
-    '/reset-password': {
-      id: '/reset-password';
-      path: '/reset-password';
-      fullPath: '/reset-password';
-      preLoaderRoute: typeof ResetPasswordRouteImport;
       parentRoute: typeof rootRouteImport;
     };
     '/boards/': {
@@ -260,8 +220,6 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AcceptInviteRoute: AcceptInviteRoute,
-  ForgotPasswordRoute: ForgotPasswordRoute,
-  ResetPasswordRoute: ResetPasswordRoute,
   BoardsBoardIdRoute: BoardsBoardIdRoute,
   BoardsIndexRoute: BoardsIndexRoute,
   SigninIndexRoute: SigninIndexRoute,
