@@ -1,6 +1,5 @@
-# Disposable Postgres for the end-to-end suite. Deliberately NOT part of
-# docker-compose.yml: that file is the production deploy, and this database
-# must never appear on the server.
+# Disposable Postgres for the end-to-end suite. It is kept separate from the
+# application services so this database is only used by isolated tests.
 #
 # Published on 5433 so it cannot collide with a Postgres a developer already
 # runs on the default port. The E2E stack is the only thing that talks to it,
