@@ -677,6 +677,91 @@ app.delete("/membership", requireAuth, async (req, res) => {
 
 // --- Boards -----------------------------------------------------------------
 
+app.get("/search", requireAuth, async (req, res) => {
+  const userId = auth(req);
+  const { q, orgId } = parse(
+    z.object({ q: z.string().trim().min(1).max(100), orgId: z.uuid().optional() }),
+    req.query,
+    "query",
+  );
+
+  if (orgId) await requireMember(userId, orgId);
+
+  const accessibleBoardWhere = {
+    ...(orgId ? { organizationId: orgId } : {}),
+    organization: { members: { some: { userId } } },
+  };
+  const keyMatch = /^([A-Z][A-Z0-9]*)(?:-(\d*))?$/i.exec(q);
+  const keyBoardWhere = keyMatch
+    ? {
+        ...accessibleBoardWhere,
+        keyPrefix:
+          keyMatch[2] === undefined
+            ? { startsWith: keyMatch[1]!, mode: "insensitive" as const }
+            : { equals: keyMatch[1]!, mode: "insensitive" as const },
+      }
+    : null;
+  const numberPrefix = keyMatch?.[2];
+  const numberKeyMatches =
+    keyBoardWhere && numberPrefix && !numberPrefix.startsWith("0") && numberPrefix.length <= 10
+      ? Array.from({ length: 11 - numberPrefix.length }, (_, digits) => {
+          const scale = 10 ** digits;
+          const minimum = Number(numberPrefix) * scale;
+          return { gte: minimum, lte: Math.min(minimum + scale - 1, 2_147_483_647) };
+        })
+          .filter(({ gte }) => gte <= 2_147_483_647)
+          .map((number) => ({ number, board: keyBoardWhere }))
+      : [];
+  const issueMatches = [
+    { title: { contains: q, mode: "insensitive" as const } },
+    { description: { contains: q, mode: "insensitive" as const } },
+    ...(keyBoardWhere
+      ? numberPrefix === undefined || numberPrefix === ""
+        ? [{ board: keyBoardWhere }]
+        : numberKeyMatches
+      : []),
+  ];
+
+  const [boards, issueRows] = await Promise.all([
+    prisma.board.findMany({
+      where: {
+        ...accessibleBoardWhere,
+        OR: [
+          { title: { contains: q, mode: "insensitive" } },
+          { keyPrefix: { contains: q, mode: "insensitive" } },
+        ],
+      },
+      orderBy: [{ title: "asc" }, { id: "asc" }],
+      take: 10,
+      select: { id: true, title: true, keyPrefix: true, organizationId: true },
+    }),
+    prisma.issue.findMany({
+      where: { board: accessibleBoardWhere, OR: issueMatches },
+      orderBy: [{ number: "desc" }, { id: "asc" }],
+      take: 20,
+      select: {
+        id: true,
+        boardId: true,
+        number: true,
+        title: true,
+        priority: true,
+        section: { select: { title: true } },
+        board: { select: { keyPrefix: true, title: true } },
+      },
+    }),
+  ]);
+
+  res.json({
+    boards,
+    issues: issueRows.map(({ number, section, board, ...issue }) => ({
+      ...issue,
+      key: issueKey(board.keyPrefix, number),
+      sectionTitle: section.title,
+      boardTitle: board.title,
+    })),
+  });
+});
+
 app.get("/boards", requireAuth, async (req, res) => {
   const { orgId } = parse(orgIdParam, req.query, "query");
   await requireMember(auth(req), orgId);
