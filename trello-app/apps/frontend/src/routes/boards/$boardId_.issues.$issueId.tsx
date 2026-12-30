@@ -1,13 +1,29 @@
 /** src/routes/boards/$boardId_.issues.$issueId.tsx -> "/boards/$boardId/issues/$issueId" */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
-import { ArrowLeft, Copy, ExternalLink, GitBranch, Plus, Trash2, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import {
+  ArrowLeft,
+  ArrowRightLeft,
+  CirclePlus,
+  Copy,
+  ExternalLink,
+  Flag,
+  GitBranch,
+  Plus,
+  RefreshCw,
+  Tag,
+  Trash2,
+  UserMinus,
+  UserPlus,
+  X,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
 import { AppNavbar } from "@/components/app/app-navbar";
 import { AppSidebar } from "@/components/app/app-sidebar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MarkdownContent } from "@/components/ui/markdown-content";
 import { Textarea } from "@/components/ui/textarea";
 import {
   PRIORITIES,
@@ -21,11 +37,14 @@ import {
   getIntegrations,
   getLabels,
   getMembers,
+  getSections,
   removeAssignee,
   removeLabel,
   startWorkOnIssue,
   updateIssue,
   type GitHubDeletion,
+  type IssueActivity,
+  type IssueActivityType,
   type IssueDetail,
   type Priority,
 } from "@/lib/api";
@@ -51,6 +70,13 @@ function IssuePage() {
     // mounts on top of it.
     staleTime: 5_000,
   });
+  const { data: boardData } = useQuery({
+    queryKey: ["sections", boardId],
+    queryFn: () => getSections(boardId),
+  });
+  const roomTokenRef = useRef<string | null>(null);
+  if (boardData?.roomToken) roomTokenRef.current = boardData.roomToken;
+  const hasRoomToken = Boolean(boardData?.roomToken);
   // The panels below need these too, and they depend on the board alone, so
   // they start now rather than after the issue has arrived.
   useQuery({ queryKey: ["labels", boardId], queryFn: () => getLabels(boardId) });
@@ -62,7 +88,51 @@ function IssuePage() {
     const current = queryClient.getQueryData<IssueDetail>(key);
     if (current) setIssue({ ...current, ...patch });
     void refreshBoard();
+    void queryClient.invalidateQueries({ queryKey: key });
   };
+
+  useEffect(() => {
+    if (!hasRoomToken) return;
+    let cancelled = false;
+    let attempt = 0;
+    let ws: WebSocket | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    function connect() {
+      if (cancelled) return;
+      ws = new WebSocket(process.env.BUN_PUBLIC_WS_URL);
+      ws.onopen = () => {
+        ws?.send(JSON.stringify({ type: "join", boardId, token: roomTokenRef.current }));
+        if (attempt > 0) void queryClient.invalidateQueries({ queryKey: ["sections", boardId] });
+        attempt = 0;
+      };
+      ws.onmessage = (event) => {
+        const message = JSON.parse(event.data) as {
+          type: string;
+          issue?: { id: string };
+          issueId?: string;
+        };
+        const issueChanged =
+          (["issue_added", "issue_moved", "issue_updated"].includes(message.type) &&
+            message.issue?.id === issueId) ||
+          (message.type === "issue_deleted" && message.issueId === issueId);
+        if (issueChanged) void queryClient.invalidateQueries({ queryKey: ["issue", issueId] });
+      };
+      ws.onclose = (event) => {
+        if (cancelled) return;
+        if (event.code === 4001) void queryClient.invalidateQueries({ queryKey: ["sections", boardId] });
+        timer = setTimeout(connect, Math.min(15_000, 1_000 * 2 ** attempt));
+        attempt += 1;
+      };
+    }
+
+    connect();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      ws?.close();
+    };
+  }, [boardId, hasRoomToken, issueId, queryClient]);
 
   return (
     <div className="bg-surface-sunken flex min-h-dvh flex-col">
@@ -105,7 +175,7 @@ function IssuePage() {
             <div className="mx-auto grid w-full max-w-5xl gap-6 px-6 py-8 lg:grid-cols-[1fr_18rem]">
               <div className="flex min-w-0 flex-col gap-6">
                 <TitleAndDescription issue={issue} onSaved={mergeIssue} />
-                <Comments issue={issue} onAdded={(c) => setIssue({ ...issue, comments: [...issue.comments, c] })} />
+                <ActivityFeed issue={issue} onAdded={(c) => setIssue({ ...issue, comments: [...issue.comments, c] })} />
               </div>
 
               <aside className="flex flex-col gap-5">
@@ -140,9 +210,33 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
+type EditorMode = "write" | "preview";
+
+function WritePreviewToggle({ mode, onChange }: { mode: EditorMode; onChange: (mode: EditorMode) => void }) {
+  return (
+    <div className="bg-surface-subtle flex rounded-md p-0.5" aria-label="Markdown editor mode">
+      {(["write", "preview"] as const).map((option) => (
+        <button
+          key={option}
+          type="button"
+          aria-pressed={mode === option}
+          onClick={() => onChange(option)}
+          className={cn(
+            "rounded px-2 py-1 text-[11px] font-medium capitalize transition-colors",
+            mode === option ? "bg-surface text-text-strong shadow-sm" : "text-text-subtlest hover:text-text-strong",
+          )}
+        >
+          {option}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function TitleAndDescription({ issue, onSaved }: { issue: IssueDetail; onSaved: (patch: Partial<IssueDetail>) => void }) {
   const [title, setTitle] = useState(issue.title);
   const [description, setDescription] = useState(issue.description ?? "");
+  const [descriptionMode, setDescriptionMode] = useState<EditorMode>("write");
   // A change from GitHub or a teammate arrives through the query; adopt it
   // unless this user is mid-edit.
   const [dirty, setDirty] = useState(false);
@@ -178,20 +272,29 @@ function TitleAndDescription({ issue, onSaved }: { issue: IssueDetail; onSaved: 
       </div>
 
       <div className="flex flex-col gap-1.5">
-        <label htmlFor="issue-description" className="text-text-subtlest text-xs font-bold tracking-wide uppercase">
-          Description
-        </label>
-        <Textarea
-          id="issue-description"
-          value={description}
-          onChange={(e) => {
-            setDescription(e.target.value);
-            setDirty(true);
-          }}
-          rows={8}
-          placeholder="What needs to happen, and how will we know it is done?"
-          className="bg-surface text-sm"
-        />
+        <div className="flex items-center justify-between gap-3">
+          <label htmlFor="issue-description" className="text-text-subtlest text-xs font-bold tracking-wide uppercase">
+            Description
+          </label>
+          <WritePreviewToggle mode={descriptionMode} onChange={setDescriptionMode} />
+        </div>
+        {descriptionMode === "write" ? (
+          <Textarea
+            id="issue-description"
+            value={description}
+            onChange={(e) => {
+              setDescription(e.target.value);
+              setDirty(true);
+            }}
+            rows={8}
+            placeholder="What needs to happen, and how will we know it is done?"
+            className="bg-surface text-sm"
+          />
+        ) : (
+          <div className="bg-surface border-border-subtle min-h-48 rounded-md border p-3">
+            <MarkdownContent content={description || "Nothing to preview."} />
+          </div>
+        )}
       </div>
 
       <div className="flex items-center gap-3">
@@ -588,41 +691,165 @@ function GitBranchActions({ issue, boardId }: { issue: IssueDetail; boardId: str
   );
 }
 
-function Comments({ issue, onAdded }: { issue: IssueDetail; onAdded: (comment: IssueDetail["comments"][number]) => void }) {
+type TimelineItem =
+  | { kind: "comment"; id: string; createdAt: string; comment: IssueDetail["comments"][number] }
+  | { kind: "activity"; id: string; createdAt: string; activity: IssueActivity };
+
+type ActivityFilter = "all" | "comments" | "activity";
+
+function relativeTime(createdAt: string): string {
+  const seconds = Math.max(0, Math.floor((Date.now() - new Date(createdAt).getTime()) / 1000));
+  if (seconds < 60) return "just now";
+  if (seconds < 3_600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86_400) return `${Math.floor(seconds / 3_600)}h ago`;
+  return `${Math.floor(seconds / 86_400)}d ago`;
+}
+
+function activityDescription(activity: IssueActivity): string {
+  const actor = activity.actor?.email ?? "GitHub";
+  const { metadata } = activity;
+  switch (activity.type) {
+    case "CREATED":
+      return metadata.source === "github"
+        ? `GitHub opened issue #${metadata.githubNumber ?? "?"}`
+        : `${actor} created this issue`;
+    case "MOVED":
+      return `${actor} moved this from ${metadata.fromSection ?? "another section"} to ${metadata.toSection ?? "a section"}`;
+    case "PRIORITY_CHANGED":
+      return `${actor} changed priority from ${metadata.from ?? "None"} to ${metadata.to ?? "None"}`;
+    case "ASSIGNEE_ADDED":
+      return `${actor} assigned ${metadata.targetEmail ?? "a teammate"}`;
+    case "ASSIGNEE_REMOVED":
+      return `${actor} unassigned ${metadata.targetEmail ?? "a teammate"}`;
+    case "LABEL_ADDED":
+      return `${actor} added label ${metadata.labelName ?? "a label"}`;
+    case "LABEL_REMOVED":
+      return `${actor} removed label ${metadata.labelName ?? "a label"}`;
+    case "GITHUB_SYNCED":
+      return `GitHub synced ${metadata.githubType === "pull_request" ? "PR" : "issue"} #${metadata.githubNumber ?? "?"}`;
+  }
+}
+
+function ActivityIcon({ type }: { type: IssueActivityType }) {
+  const className = "text-text-subtlest size-3.5 shrink-0";
+  switch (type) {
+    case "CREATED":
+      return <CirclePlus className={className} aria-hidden />;
+    case "MOVED":
+      return <ArrowRightLeft className={className} aria-hidden />;
+    case "PRIORITY_CHANGED":
+      return <Flag className={className} aria-hidden />;
+    case "ASSIGNEE_ADDED":
+      return <UserPlus className={className} aria-hidden />;
+    case "ASSIGNEE_REMOVED":
+      return <UserMinus className={className} aria-hidden />;
+    case "LABEL_ADDED":
+    case "LABEL_REMOVED":
+      return <Tag className={className} aria-hidden />;
+    case "GITHUB_SYNCED":
+      return <RefreshCw className={className} aria-hidden />;
+  }
+}
+
+function ActivityFeed({
+  issue,
+  onAdded,
+}: {
+  issue: IssueDetail;
+  onAdded: (comment: IssueDetail["comments"][number]) => void;
+}) {
   const [content, setContent] = useState("");
+  const [commentMode, setCommentMode] = useState<EditorMode>("write");
+  const [filter, setFilter] = useState<ActivityFilter>("all");
   const post = useMutation({
     mutationFn: () => addComment(issue.id, content.trim()),
     onSuccess: (comment) => {
       onAdded(comment);
       setContent("");
+      setCommentMode("write");
     },
   });
+  const timeline: TimelineItem[] = [
+    ...issue.comments.map((comment) => ({
+      kind: "comment" as const,
+      id: comment.id,
+      createdAt: comment.createdAt,
+      comment,
+    })),
+    ...issue.activities.map((activity) => ({
+      kind: "activity" as const,
+      id: activity.id,
+      createdAt: activity.createdAt,
+      activity,
+    })),
+  ].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+  const visibleItems = timeline.filter(
+    (item) => filter === "all" || (filter === "comments" ? item.kind === "comment" : item.kind === "activity"),
+  );
 
   return (
     <div className="bg-surface border-border-subtle flex flex-col gap-3 rounded-lg border p-5 shadow-[var(--shadow-e100)]">
-      <h2 className="text-text-subtlest text-xs font-bold tracking-wide uppercase">
-        Comments {issue.comments.length > 0 && `(${issue.comments.length})`}
-      </h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-text-subtlest text-xs font-bold tracking-wide uppercase">
+          Activity {timeline.length > 0 && `(${timeline.length})`}
+        </h2>
+        <div className="bg-surface-subtle flex rounded-md p-0.5" aria-label="Filter activity">
+          {(["all", "comments", "activity"] as const).map((option) => (
+            <button
+              key={option}
+              type="button"
+              aria-pressed={filter === option}
+              onClick={() => setFilter(option)}
+              className={cn(
+                "rounded px-2 py-1 text-[11px] font-medium capitalize transition-colors",
+                filter === option
+                  ? "bg-surface text-text-strong shadow-sm"
+                  : "text-text-subtlest hover:text-text-strong",
+              )}
+            >
+              {option}
+            </button>
+          ))}
+        </div>
+      </div>
 
-      {issue.comments.map((comment) => (
-        <article key={comment.id} className="flex gap-2.5">
-          <span
-            className={cn(
-              "flex size-7 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white",
-              avatarTint(comment.user.id),
-            )}
-          >
-            {initials(comment.user.email)}
-          </span>
-          <div className="min-w-0">
-            <p className="text-text-subtlest text-xs">
-              {comment.user.email} · {new Date(comment.createdAt).toLocaleString()}
-            </p>
-            <p className="text-text-strong text-sm whitespace-pre-wrap">{comment.content}</p>
-          </div>
-        </article>
-      ))}
-      {issue.comments.length === 0 && <p className="text-text-subtlest text-sm">No comments yet.</p>}
+      <div className="flex flex-col gap-2">
+        {visibleItems.map((item) =>
+          item.kind === "activity" ? (
+            <div key={`activity-${item.id}`} className="text-text-subtle flex min-w-0 items-center gap-2 text-xs">
+              <ActivityIcon type={item.activity.type} />
+              <p className="min-w-0 flex-1 truncate">{activityDescription(item.activity)}</p>
+              <span aria-hidden>·</span>
+              <time className="text-text-subtlest shrink-0" dateTime={item.createdAt}>
+                {relativeTime(item.createdAt)}
+              </time>
+            </div>
+          ) : (
+            <article key={`comment-${item.id}`} className="flex gap-2.5">
+              <span
+                className={cn(
+                  "flex size-7 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white",
+                  avatarTint(item.comment.user.id),
+                )}
+              >
+                {initials(item.comment.user.email)}
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="text-text-subtlest text-xs">
+                  {item.comment.user.email} ·{" "}
+                  <time dateTime={item.createdAt}>{relativeTime(item.createdAt)}</time>
+                </p>
+                <MarkdownContent content={item.comment.content} className="mt-1" />
+              </div>
+            </article>
+          ),
+        )}
+        {visibleItems.length === 0 && (
+          <p className="text-text-subtlest text-sm">
+            {filter === "comments" ? "No comments yet." : "No activity yet."}
+          </p>
+        )}
+      </div>
 
       <form
         className="flex flex-col gap-2"
@@ -631,13 +858,23 @@ function Comments({ issue, onAdded }: { issue: IssueDetail; onAdded: (comment: I
           if (content.trim()) post.mutate();
         }}
       >
-        <Textarea
-          value={content}
-          onChange={(e) => setContent(e.target.value)}
-          rows={3}
-          placeholder="Add a comment"
-          className="bg-surface text-sm"
-        />
+        <div className="flex items-center justify-between gap-3">
+          <label className="text-text-subtlest text-xs font-bold tracking-wide uppercase">New comment</label>
+          <WritePreviewToggle mode={commentMode} onChange={setCommentMode} />
+        </div>
+        {commentMode === "write" ? (
+          <Textarea
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+            rows={3}
+            placeholder="Add a comment"
+            className="bg-surface text-sm"
+          />
+        ) : (
+          <div className="bg-surface border-border-subtle min-h-20 rounded-md border p-3">
+            <MarkdownContent content={content || "Nothing to preview."} />
+          </div>
+        )}
         <Button
           type="submit"
           size="sm"

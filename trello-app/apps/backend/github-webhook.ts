@@ -61,10 +61,18 @@ export type IssuesEvent = z.infer<typeof issuesEvent>;
 
 /** What an `issues` event should do to the board, or null to ignore it. */
 export type IssuePlan =
-  | { type: "create"; number: number; title: string; body: string | null; url: string; author: string }
-  | { type: "state"; number: number; kind: "TODO" | "DONE"; reason: string }
-  | { type: "edit"; number: number; title: string; body: string | null; changedTitle: boolean; changedBody: boolean }
-  | { type: "delete"; number: number };
+  | { type: "create"; githubAction: "opened"; number: number; title: string; body: string | null; url: string; author: string }
+  | { type: "state"; githubAction: "closed" | "reopened"; number: number; kind: "TODO" | "DONE"; reason: string }
+  | {
+      type: "edit";
+      githubAction: "edited";
+      number: number;
+      title: string;
+      body: string | null;
+      changedTitle: boolean;
+      changedBody: boolean;
+    }
+  | { type: "delete"; githubAction: "deleted"; number: number };
 
 export function planForIssue(event: IssuesEvent): IssuePlan | null {
   const { action, issue, repository } = event;
@@ -73,6 +81,7 @@ export function planForIssue(event: IssuesEvent): IssuePlan | null {
     case "opened":
       return {
         type: "create",
+        githubAction: "opened",
         number: issue.number,
         title: issue.title,
         body: issue.body ?? null,
@@ -80,12 +89,13 @@ export function planForIssue(event: IssuesEvent): IssuePlan | null {
         author: issue.user.login,
       };
     case "closed":
-      return { type: "state", number: issue.number, kind: "DONE", reason: `${who} closed` };
+      return { type: "state", githubAction: "closed", number: issue.number, kind: "DONE", reason: `${who} closed` };
     case "reopened":
-      return { type: "state", number: issue.number, kind: "TODO", reason: `${who} reopened` };
+      return { type: "state", githubAction: "reopened", number: issue.number, kind: "TODO", reason: `${who} reopened` };
     case "edited":
       return {
         type: "edit",
+        githubAction: "edited",
         number: issue.number,
         title: issue.title,
         body: issue.body ?? null,
@@ -93,13 +103,20 @@ export function planForIssue(event: IssuesEvent): IssuePlan | null {
         changedBody: event.changes?.body !== undefined,
       };
     case "deleted":
-      return { type: "delete", number: issue.number };
+      return { type: "delete", githubAction: "deleted", number: issue.number };
     default:
       return null; // labeled, assigned, milestoned… nothing to mirror yet
   }
 }
 
-export type CardMove = { key: string; kind: "REVIEW" | "DONE"; reason: string; url: string };
+export type CardMove = {
+  key: string;
+  kind: "REVIEW" | "DONE";
+  reason: string;
+  url: string;
+  githubAction: string;
+  githubNumber: number;
+};
 
 /**
  * What a pull_request event should do to the board, or null to ignore it.
@@ -112,10 +129,10 @@ export function planMoveForPullRequest(event: PullRequestEvent): CardMove | null
   if (!key) return null;
   const who = `PR #${pr.number} in ${repository.full_name} by ${pr.user.login}`;
   if ((action === "opened" || action === "reopened" || action === "ready_for_review") && !pr.draft) {
-    return { key, kind: "REVIEW", reason: `${who} opened`, url: pr.html_url };
+    return { key, kind: "REVIEW", reason: `${who} opened`, url: pr.html_url, githubAction: action, githubNumber: pr.number };
   }
   if (action === "closed" && pr.merged) {
-    return { key, kind: "DONE", reason: `${who} merged`, url: pr.html_url };
+    return { key, kind: "DONE", reason: `${who} merged`, url: pr.html_url, githubAction: action, githubNumber: pr.number };
   }
   return null;
 }

@@ -24,6 +24,7 @@ model User {
   memberships    Member[]
   assignedIssues IssueMapping[]
   comments       Comment[]
+  activities     IssueActivity[]
 }
 
 model Organization {
@@ -194,6 +195,7 @@ model Issue {
   assignees IssueMapping[]
   labels    IssueLabel[]
   comments  Comment[]
+  activities IssueActivity[]
 
   @@unique([boardId, number])
   @@unique([boardId, githubNumber])
@@ -224,4 +226,18 @@ model Comment {
   user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([issueId])
+}
+
+model IssueActivity {
+  id        String   @id @default(uuid())
+  issueId   String
+  actorId   String?
+  type      String
+  metadata  Json
+  createdAt DateTime @default(now())
+
+  issue Issue @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([issueId, createdAt])
 }

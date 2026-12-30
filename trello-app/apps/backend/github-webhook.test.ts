@@ -3,7 +3,9 @@ import { createHmac } from "node:crypto";
 import {
   RecentDeliveries,
   findIssueKey,
+  planForIssue,
   planMoveForPullRequest,
+  issuesEvent,
   pullRequestEvent,
   verifyGitHubSignature,
 } from "./github-webhook";
@@ -89,10 +91,44 @@ function event(overrides: Record<string, unknown> = {}) {
   });
 }
 
+describe("planForIssue", () => {
+  const issueEvent = (action: string) =>
+    issuesEvent.parse({
+      action,
+      issue: {
+        number: 14,
+        title: "Fix reconnect",
+        body: "Details",
+        html_url: "https://github.com/acme/app/issues/14",
+        state: action === "closed" ? "closed" : "open",
+        user: { login: "dev" },
+      },
+      repository: { full_name: "acme/app" },
+    });
+
+  test("preserves the GitHub action and issue number in the plan", () => {
+    expect(planForIssue(issueEvent("opened"))).toMatchObject({
+      type: "create",
+      githubAction: "opened",
+      number: 14,
+    });
+    expect(planForIssue(issueEvent("closed"))).toMatchObject({
+      type: "state",
+      githubAction: "closed",
+      number: 14,
+    });
+  });
+});
+
 describe("planMoveForPullRequest", () => {
   test("opened / reopened / ready_for_review → REVIEW", () => {
     for (const action of ["opened", "reopened", "ready_for_review"]) {
-      expect(planMoveForPullRequest(event({ action }))).toMatchObject({ key: "ZEP-1", kind: "REVIEW" });
+      expect(planMoveForPullRequest(event({ action }))).toMatchObject({
+        key: "ZEP-1",
+        kind: "REVIEW",
+        githubAction: action,
+        githubNumber: 12,
+      });
     }
   });
   test("draft opened → nothing", () => {
