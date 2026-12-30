@@ -1,7 +1,7 @@
 /** src/routes/boards/$boardId_.issues.$issueId.tsx -> "/boards/$boardId/issues/$issueId" */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
-import { ArrowLeft, ExternalLink, Plus, Trash2, X } from "lucide-react";
+import { ArrowLeft, Copy, ExternalLink, GitBranch, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { AppNavbar } from "@/components/app/app-navbar";
@@ -23,11 +23,13 @@ import {
   getMembers,
   removeAssignee,
   removeLabel,
+  startWorkOnIssue,
   updateIssue,
   type GitHubDeletion,
   type IssueDetail,
   type Priority,
 } from "@/lib/api";
+import { formatCheckoutCommand, formatIssueBranchName } from "@/lib/git-branch";
 import { PRIORITY_MARK, avatarTint, initials, labelClass } from "@/lib/issue-style";
 import { cn } from "@/lib/utils";
 
@@ -110,6 +112,7 @@ function IssuePage() {
                 <PrioritySelect issue={issue} onSaved={mergeIssue} />
                 <Assignees issue={issue} onSaved={mergeIssue} />
                 <Labels issue={issue} boardId={boardId} onSaved={mergeIssue} />
+                <GitBranchActions issue={issue} boardId={boardId} />
                 <Links issue={issue} boardId={boardId} />
                 <DangerZone
                   issue={issue}
@@ -507,6 +510,79 @@ function Links({ issue, boardId }: { issue: IssueDetail; boardId: string }) {
         >
           Board integrations
         </Link>
+      </div>
+    </Section>
+  );
+}
+
+function GitBranchActions({ issue, boardId }: { issue: IssueDetail; boardId: string }) {
+  const queryClient = useQueryClient();
+  const [notice, setNotice] = useState("");
+  const branchName = formatIssueBranchName(issue.key, issue.title);
+  const startWork = useMutation({
+    mutationFn: () => startWorkOnIssue(issue.id),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["issue", issue.id] }),
+        queryClient.invalidateQueries({ queryKey: ["sections", boardId] }),
+      ]);
+    },
+  });
+
+  const copy = async (value: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setNotice(`${label} copied.`);
+    } catch (error) {
+      setNotice(
+        `Could not copy ${label.toLowerCase()}: ${error instanceof Error ? error.message : "clipboard access failed"}`,
+      );
+    }
+  };
+
+  const start = async () => {
+    setNotice("");
+    try {
+      const result = await startWork.mutateAsync();
+      await copy(branchName, "Branch name");
+      if (result.moved || result.assigned) {
+        setNotice(
+          (current) =>
+            `${result.assigned ? "Assigned to you. " : ""}${result.moved ? "Moved to In Progress. " : ""}${current}`,
+        );
+      }
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not start work.");
+    }
+  };
+
+  return (
+    <Section title="Git Branch">
+      <div className="bg-surface border-border-subtle flex flex-col gap-2 rounded-md border p-3">
+        <p className="text-text-strong break-all font-mono text-xs">{branchName}</p>
+        <div className="flex flex-wrap gap-1.5">
+          <Button type="button" size="sm" variant="outline" onClick={() => void copy(branchName, "Branch name")}>
+            <Copy aria-hidden />
+            Copy branch
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => void copy(formatCheckoutCommand(branchName), "Checkout command")}
+          >
+            Copy command
+          </Button>
+        </div>
+        <Button type="button" size="sm" onClick={() => void start()} disabled={startWork.isPending}>
+          <GitBranch aria-hidden />
+          {startWork.isPending ? "Starting…" : "Start Work"}
+        </Button>
+        {notice && (
+          <p className="text-text-subtlest text-xs" role="status" aria-live="polite">
+            {notice}
+          </p>
+        )}
       </div>
     </Section>
   );

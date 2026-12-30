@@ -5,7 +5,7 @@ import { signup } from "@/lib/api";
 import { Card, CardContent } from "@/components/ui/card";
 import { useLightOnly } from "@/components/theme-provider";
 import { resumableInvite } from "@/lib/invite";
-import { TrelloMark } from "@/components/app/trello-mark";
+import { WorkspaceMark } from "@/components/app/workspace-mark";
 import signupLeft from "@/assets/signup-left.jpg";
 import signupRight from "@/assets/signup-right.jpg";
 import { Button } from "@/components/ui/button";
@@ -65,8 +65,8 @@ function Signup() {
       <Card className="z-10 w-full max-w-100 rounded-lg border-0 py-10 shadow-[0_2px_10px_rgba(9,30,66,0.08)]">
         <CardContent className="flex flex-col gap-6 px-10">
           <div className="flex items-center justify-center gap-2">
-            <TrelloMark />
-            <span className="text-[26px] font-bold tracking-tight text-[#172B4D]">Trello</span>
+            <WorkspaceMark className="size-9" />
+            <span className="text-[26px] font-bold tracking-tight text-[#172B4D]">Workspace</span>
           </div>
 
           <h1 className="text-center text-base font-semibold text-[#172B4D]">Sign up to continue</h1>

@@ -1,11 +1,12 @@
 import { useDraggable } from "@dnd-kit/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { GitPullRequest, Square, SquareCheck } from "lucide-react";
-import { useRef } from "react";
+import { GitBranch, GitPullRequest, Square, SquareCheck } from "lucide-react";
+import { useRef, useState } from "react";
 
 import { getIssue, type Issue, type SectionKind } from "@/lib/api";
 import { ALLOWED } from "@/lib/board";
+import { formatIssueBranchName } from "@/lib/git-branch";
 import { PRIORITY_MARK, avatarTint, initials, labelClass } from "@/lib/issue-style";
 import { cn } from "@/lib/utils";
 
@@ -32,6 +33,7 @@ export function IssueCard({
 }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const [branchCopyStatus, setBranchCopyStatus] = useState("");
   const locked = pending || (kind !== null && (ALLOWED[kind] ?? []).length === 0);
   // The issue page's data starts loading while the pointer is still on its
   // way to the click: hovering a card is a fair prediction of opening it, and
@@ -76,6 +78,14 @@ export function IssueCard({
       // from content, and the checkbox's label would leak into what the card
       // is announced as — an action the card itself never performs.
       aria-labelledby={`${domId}-title ${domId}-key`}
+      className={cn(
+        "bg-surface text-text-strong group flex flex-col gap-2 rounded-md px-3 py-2.5 text-sm",
+        "shadow-[var(--shadow-e100)] transition-shadow hover:shadow-[var(--shadow-e200)]",
+        "focus-visible:ring-brand focus-visible:ring-2 focus-visible:outline-none",
+        locked ? "cursor-pointer" : "cursor-grab",
+        isDragging && "opacity-50",
+        pending && "opacity-60",
+      )}
       onPointerDown={(e) => {
         pressedAt.current = { x: e.clientX, y: e.clientY };
       }}
@@ -92,14 +102,6 @@ export function IssueCard({
           open();
         }
       }}
-      className={cn(
-        "bg-surface text-text-strong flex flex-col gap-2 rounded-md px-3 py-2.5 text-sm",
-        "shadow-[var(--shadow-e100)] transition-shadow hover:shadow-[var(--shadow-e200)]",
-        "focus-visible:ring-brand focus-visible:ring-2 focus-visible:outline-none",
-        locked ? "cursor-pointer" : "cursor-grab",
-        isDragging && "opacity-50",
-        pending && "opacity-60",
-      )}
     >
       <span id={`${domId}-title`} className="leading-snug">
         {issue.title}
@@ -156,6 +158,35 @@ export function IssueCard({
         <span id={`${domId}-key`} className="text-text-subtle text-[11px] font-medium">
           {issue.key}
         </span>
+        <button
+          type="button"
+          aria-label={`Copy branch name for ${issue.key}`}
+          title={branchCopyStatus || "Copy branch name"}
+          disabled={pending}
+          onPointerDown={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+          onClick={async (e) => {
+            e.stopPropagation();
+            try {
+              await navigator.clipboard.writeText(formatIssueBranchName(issue.key, issue.title));
+              setBranchCopyStatus("Branch name copied");
+            } catch (error) {
+              setBranchCopyStatus(error instanceof Error ? error.message : "Could not access clipboard");
+            }
+          }}
+          className={cn(
+            "text-text-subtlest hover:bg-surface-hover hover:text-text-strong -my-1 rounded p-1 opacity-0 transition-opacity",
+            "group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100",
+            "focus-visible:ring-brand focus-visible:ring-2 focus-visible:outline-none",
+          )}
+        >
+          <GitBranch className="size-3.5" aria-hidden />
+        </button>
+        {branchCopyStatus && (
+          <span className="sr-only" role="status" aria-live="polite">
+            {branchCopyStatus}
+          </span>
+        )}
 
         {issue.githubNumber !== null && (
           <span className="text-text-subtlest inline-flex items-center gap-0.5 text-[11px]" title="Linked GitHub issue">

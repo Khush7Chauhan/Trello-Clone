@@ -677,6 +677,91 @@ app.delete("/membership", requireAuth, async (req, res) => {
 
 // --- Boards -----------------------------------------------------------------
 
+app.get("/search", requireAuth, async (req, res) => {
+  const userId = auth(req);
+  const { q, orgId } = parse(
+    z.object({ q: z.string().trim().min(1).max(100), orgId: z.uuid().optional() }),
+    req.query,
+    "query",
+  );
+
+  if (orgId) await requireMember(userId, orgId);
+
+  const accessibleBoardWhere = {
+    ...(orgId ? { organizationId: orgId } : {}),
+    organization: { members: { some: { userId } } },
+  };
+  const keyMatch = /^([A-Z][A-Z0-9]*)(?:-(\d*))?$/i.exec(q);
+  const keyBoardWhere = keyMatch
+    ? {
+        ...accessibleBoardWhere,
+        keyPrefix:
+          keyMatch[2] === undefined
+            ? { startsWith: keyMatch[1]!, mode: "insensitive" as const }
+            : { equals: keyMatch[1]!, mode: "insensitive" as const },
+      }
+    : null;
+  const numberPrefix = keyMatch?.[2];
+  const numberKeyMatches =
+    keyBoardWhere && numberPrefix && !numberPrefix.startsWith("0") && numberPrefix.length <= 10
+      ? Array.from({ length: 11 - numberPrefix.length }, (_, digits) => {
+          const scale = 10 ** digits;
+          const minimum = Number(numberPrefix) * scale;
+          return { gte: minimum, lte: Math.min(minimum + scale - 1, 2_147_483_647) };
+        })
+          .filter(({ gte }) => gte <= 2_147_483_647)
+          .map((number) => ({ number, board: keyBoardWhere }))
+      : [];
+  const issueMatches = [
+    { title: { contains: q, mode: "insensitive" as const } },
+    { description: { contains: q, mode: "insensitive" as const } },
+    ...(keyBoardWhere
+      ? numberPrefix === undefined || numberPrefix === ""
+        ? [{ board: keyBoardWhere }]
+        : numberKeyMatches
+      : []),
+  ];
+
+  const [boards, issueRows] = await Promise.all([
+    prisma.board.findMany({
+      where: {
+        ...accessibleBoardWhere,
+        OR: [
+          { title: { contains: q, mode: "insensitive" } },
+          { keyPrefix: { contains: q, mode: "insensitive" } },
+        ],
+      },
+      orderBy: [{ title: "asc" }, { id: "asc" }],
+      take: 10,
+      select: { id: true, title: true, keyPrefix: true, organizationId: true },
+    }),
+    prisma.issue.findMany({
+      where: { board: accessibleBoardWhere, OR: issueMatches },
+      orderBy: [{ number: "desc" }, { id: "asc" }],
+      take: 20,
+      select: {
+        id: true,
+        boardId: true,
+        number: true,
+        title: true,
+        priority: true,
+        section: { select: { title: true } },
+        board: { select: { keyPrefix: true, title: true } },
+      },
+    }),
+  ]);
+
+  res.json({
+    boards,
+    issues: issueRows.map(({ number, section, board, ...issue }) => ({
+      ...issue,
+      key: issueKey(board.keyPrefix, number),
+      sectionTitle: section.title,
+      boardTitle: board.title,
+    })),
+  });
+});
+
 app.get("/boards", requireAuth, async (req, res) => {
   const { orgId } = parse(orgIdParam, req.query, "query");
   await requireMember(auth(req), orgId);
@@ -941,6 +1026,71 @@ app.put("/issue/move", requireAuth, async (req, res) => {
 
   await requireMember(userId, await orgOfIssue(body.issueId));
   res.json(await moveIssueTo(body.issueId, body.sectionId, { position: body.position, enforceRules: true }));
+});
+
+app.post("/issue/:issueId/start-work", requireAuth, async (req, res) => {
+  const { issueId } = parse(issueIdParam, req.params, "URL parameters");
+  const userId = auth(req);
+
+  const result = await prisma.$transaction(async (tx) => {
+    const issue = await tx.issue.findFirst({
+      where: { id: issueId, board: { organization: { members: { some: { userId } } } } },
+      select: {
+        boardId: true,
+        sectionId: true,
+        section: { select: { kind: true } },
+        assignees: { where: { userId }, select: { id: true } },
+      },
+    });
+    if (!issue) throw new HttpError(404, "Not found");
+
+    const assigned = issue.assignees.length === 0;
+    if (assigned) {
+      await tx.issueMapping.upsert({
+        where: { userId_issueId: { userId, issueId } },
+        create: { userId, issueId },
+        update: {},
+      });
+    }
+
+    const inProgress = await tx.section.findFirst({
+      where: { boardId: issue.boardId, kind: "INPROGRESS" },
+      select: { id: true, kind: true },
+    });
+    let moved = false;
+    if (inProgress && issue.sectionId !== inProgress.id && canMove(issue.section.kind, inProgress.kind)) {
+      const last = await tx.issue.findFirst({
+        where: { sectionId: inProgress.id },
+        orderBy: { position: "desc" },
+        select: { position: true },
+      });
+      const update = await tx.issue.updateMany({
+        where: { id: issueId, sectionId: issue.sectionId },
+        data: {
+          sectionId: inProgress.id,
+          position: (last?.position ?? 0) + POSITION_GAP,
+          version: { increment: 1 },
+        },
+      });
+      if (update.count === 0) throw new HttpError(409, "The card was moved by someone else — reload and try again");
+      moved = true;
+    }
+
+    const updated = toIssueDto(
+      await tx.issue.findUniqueOrThrow({
+        relationLoadStrategy: "join",
+        where: { id: issueId },
+        select: issueSelect,
+      }),
+    );
+    return { issue: updated, moved, assigned };
+  });
+
+  publish(result.issue.boardId, {
+    type: result.moved ? "issue_moved" : "issue_updated",
+    issue: result.issue,
+  });
+  res.json(result);
 });
 
 /**

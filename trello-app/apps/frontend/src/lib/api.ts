@@ -45,6 +45,25 @@ export async function signin(input: { email: string; password: string }): Promis
 export type Organization = { id: string; name: string; description: string | null; role: "ADMIN" | "MEMBER" };
 export type Board = { id: string; title: string; organizationId: string };
 export type SectionKind = "BACKLOG" | "TODO" | "INPROGRESS" | "REVIEW" | "DONE";
+export type WorkspaceSearchBoard = {
+  id: string;
+  title: string;
+  keyPrefix: string;
+  organizationId: string;
+};
+export type WorkspaceSearchIssue = {
+  id: string;
+  boardId: string;
+  key: string;
+  title: string;
+  priority: Priority | null;
+  sectionTitle: string;
+  boardTitle: string;
+};
+export type WorkspaceSearchResults = {
+  boards: WorkspaceSearchBoard[];
+  issues: WorkspaceSearchIssue[];
+};
 export type Issue = {
   id: string;
   key: string;
@@ -222,6 +241,12 @@ async function request<T>(path: string, init: { method?: string; body?: string }
 
 export const getInvite = (token: string) => request<InviteDetails>(`/invite/${token}`);
 
+export const searchWorkspace = (q: string, orgId?: string) => {
+  const params = new URLSearchParams({ q });
+  if (orgId) params.set("orgId", orgId);
+  return request<WorkspaceSearchResults>(`/search?${params.toString()}`);
+};
+
 /** The whole board in one round trip, plus the tab's room token for the socket relay. */
 export const getSections = (boardId: string) => request<BoardData>(`/sections?boardId=${boardId}`);
 
@@ -230,6 +255,11 @@ export const createIssue = (input: { sectionId: string; title: string }) =>
 
 export const moveIssue = (input: { issueId: string; sectionId: string; position?: number }) =>
   request<Issue>("/issue/move", { method: "PUT", body: JSON.stringify(input) });
+
+export type StartWorkResult = { issue: Issue; moved: boolean; assigned: boolean };
+
+export const startWorkOnIssue = (issueId: string) =>
+  request<StartWorkResult>(`/issue/${issueId}/start-work`, { method: "POST" });
 
 // --- Integrations -----------------------------------------------------------
 

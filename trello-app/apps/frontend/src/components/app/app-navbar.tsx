@@ -1,8 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { LogOut, Search, Settings, User } from "lucide-react";
+import { useState } from "react";
 
-import { TrelloMark } from "@/components/app/trello-mark";
+import { CommandPalette } from "@/components/app/command-palette";
+import { WorkspaceMark } from "@/components/app/workspace-mark";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { UserAvatar } from "@/components/app/user-avatar";
 import {
@@ -13,11 +15,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
 import { me } from "@/lib/api";
 
 export function AppNavbar() {
   const navigate = useNavigate();
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   // Shared cache key with the sidebar: both read the same single request.
   const { data: user } = useQuery({ queryKey: ["me"], queryFn: me, retry: false });
@@ -30,15 +32,23 @@ export function AppNavbar() {
   return (
     <header className="border-border-subtle bg-surface sticky top-0 z-40 flex h-14 shrink-0 items-center gap-4 border-b px-4">
       <Link to="/boards" className="flex shrink-0 items-center gap-1.5">
-        <TrelloMark className="size-6" />
-        <span className="text-text-strong text-lg font-bold tracking-tight">Trello</span>
+        <WorkspaceMark className="size-7" />
+        <span className="text-text-strong text-sm font-semibold tracking-tight">Workspace</span>
       </Link>
 
-      {/* Presentational for now — there is no search endpoint on the backend yet. */}
-      <div className="relative mx-auto w-full max-w-xl">
-        <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
-        <Input type="search" placeholder="Search" aria-label="Search" className="bg-surface-sunken focus-visible:bg-surface h-9 rounded-md pl-8 text-sm" />
-      </div>
+      <button
+        type="button"
+        aria-label="Search issues and boards"
+        title="Search issues and boards"
+        onClick={() => setPaletteOpen(true)}
+        className="bg-surface-sunken text-text-subtlest hover:bg-surface-hover focus-visible:bg-surface focus-visible:ring-ring/50 mx-auto flex h-9 w-full max-w-xl min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 text-left text-sm outline-none transition-colors focus-visible:ring-[3px]"
+      >
+        <Search aria-hidden="true" className="size-4 shrink-0" />
+        <span className="min-w-0 flex-1 truncate">Search issues &amp; boards...</span>
+        <kbd className="border-border-subtle text-text-subtlest hidden shrink-0 rounded border px-1.5 py-0.5 text-[10px] sm:inline-flex">
+          ⌘K / Ctrl K
+        </kbd>
+      </button>
 
       <ThemeToggle />
 
@@ -72,6 +82,7 @@ export function AppNavbar() {
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
     </header>
   );
 }

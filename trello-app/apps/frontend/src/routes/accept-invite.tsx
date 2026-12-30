@@ -16,7 +16,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 
-import { TrelloMark } from "@/components/app/trello-mark";
+import { WorkspaceMark } from "@/components/app/workspace-mark";
 import { useLightOnly } from "@/components/theme-provider";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -84,8 +84,8 @@ function AcceptInvite() {
       <Card className="w-full max-w-100 rounded-lg border-0 py-10 shadow-[0_2px_10px_rgba(9,30,66,0.08)]">
         <CardContent className="flex flex-col items-center gap-5 px-10 text-center">
           <div className="flex items-center gap-2">
-            <TrelloMark />
-            <span className="text-[26px] font-bold tracking-tight text-[#172B4D]">Trello</span>
+            <WorkspaceMark className="size-9" />
+            <span className="text-[26px] font-bold tracking-tight text-[#172B4D]">Workspace</span>
           </div>
 
           {!token && (
