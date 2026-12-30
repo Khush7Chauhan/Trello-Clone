@@ -49,6 +49,12 @@ test("a comment posted through the UI appears under the card with its author", a
   // anything is typed — "Zepto Board" gives keyPrefix ZEP and this is its first issue.
   await expect(page.getByRole("heading", { name: "Checkout flow", level: 1 })).toBeVisible();
   await expect(page.getByText("ZEP-1 · Zepto Board · To Do")).toBeVisible();
+  // Phase 6 folded comments into the activity timeline behind All / Comments /
+  // Activity tabs, and the All tab already lists the card's creation event, so
+  // the empty state only says "no comments" under the Comments filter.
+  const commentsTab = page.getByRole("button", { name: "Comments" });
+  await commentsTab.click();
+  await expect(commentsTab).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByText("No comments yet.")).toBeVisible();
 
   const box = page.getByPlaceholder("Add a comment");
@@ -65,9 +71,11 @@ test("a comment posted through the UI appears under the card with its author", a
   await expect(posted.getByText(user.email)).toBeVisible();
 
   // An emptied box means the mutation's onSuccess ran, not just an optimistic
-  // paint — the count in the heading comes from the same refreshed cache.
+  // paint — the count in the heading comes from the same refreshed cache. Since
+  // Phase 6 that heading counts the whole timeline: one comment on top of the
+  // creation event every card starts with.
   await expect(box).toHaveValue("");
-  await expect(page.getByRole("heading", { name: "Comments (1)" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Activity (2)" })).toBeVisible();
 });
 
 test("editing your own comment changes what the card shows", async ({ page, api, board }) => {
@@ -104,7 +112,8 @@ test("deleting your own comment takes it off the card", async ({ page, api, boar
   // a page that has not finished loading its comments.
   await expect(page.getByRole("article").filter({ hasText: "The sandbox keys landed" })).toBeVisible();
   await expect(page.getByText("Ignore this, wrong card.")).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "Comments (1)" })).toBeVisible();
+  // One comment left, plus the creation event the timeline also counts.
+  await expect(page.getByRole("heading", { name: "Activity (2)" })).toBeVisible();
 });
 
 test("a teammate cannot edit someone else's comment", async ({ page, api, board, teammate }) => {
@@ -146,7 +155,8 @@ test("deleting a comment is author-or-admin: the member is refused, the owner mo
   await page.goto(issuePath(board.id, issue.id));
   const ours = page.getByRole("article").filter({ hasText: "Owner note: shipping Thursday." });
   const theirsOnPage = page.getByRole("article").filter({ hasText: "Member note: the sandbox is down again." });
-  await expect(page.getByRole("heading", { name: "Comments (2)" })).toBeVisible();
+  // Two comments plus the creation event the All tab also lists.
+  await expect(page.getByRole("heading", { name: "Activity (3)" })).toBeVisible();
   await expect(ours.getByText(user.email)).toBeVisible();
   await expect(theirsOnPage.getByText(teammate.user.email)).toBeVisible();
 
@@ -165,7 +175,9 @@ test("deleting a comment is author-or-admin: the member is refused, the owner mo
   await page.reload();
   await expect(ours).toBeVisible();
   await expect(theirsOnPage).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "Comments (1)" })).toBeVisible();
+  // The owner's own note is the one comment left; the creation event keeps the
+  // timeline at two.
+  await expect(page.getByRole("heading", { name: "Activity (2)" })).toBeVisible();
 });
 
 test("an assigned teammate shows on the card, and unassigning them through the UI clears it", async ({
