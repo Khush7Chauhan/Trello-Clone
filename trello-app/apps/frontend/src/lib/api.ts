@@ -256,6 +256,11 @@ export const createIssue = (input: { sectionId: string; title: string }) =>
 export const moveIssue = (input: { issueId: string; sectionId: string; position?: number }) =>
   request<Issue>("/issue/move", { method: "PUT", body: JSON.stringify(input) });
 
+export type StartWorkResult = { issue: Issue; moved: boolean; assigned: boolean };
+
+export const startWorkOnIssue = (issueId: string) =>
+  request<StartWorkResult>(`/issue/${issueId}/start-work`, { method: "POST" });
+
 // --- Integrations -----------------------------------------------------------
 
 export type IntegrationProvider = "GITHUB";
