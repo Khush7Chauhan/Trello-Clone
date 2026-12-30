@@ -1199,6 +1199,71 @@ app.post("/issue/:issueId/start-work", requireAuth, async (req, res) => {
   res.json(result);
 });
 
+app.post("/issue/:issueId/start-work", requireAuth, async (req, res) => {
+  const { issueId } = parse(issueIdParam, req.params, "URL parameters");
+  const userId = auth(req);
+
+  const result = await prisma.$transaction(async (tx) => {
+    const issue = await tx.issue.findFirst({
+      where: { id: issueId, board: { organization: { members: { some: { userId } } } } },
+      select: {
+        boardId: true,
+        sectionId: true,
+        section: { select: { kind: true } },
+        assignees: { where: { userId }, select: { id: true } },
+      },
+    });
+    if (!issue) throw new HttpError(404, "Not found");
+
+    const assigned = issue.assignees.length === 0;
+    if (assigned) {
+      await tx.issueMapping.upsert({
+        where: { userId_issueId: { userId, issueId } },
+        create: { userId, issueId },
+        update: {},
+      });
+    }
+
+    const inProgress = await tx.section.findFirst({
+      where: { boardId: issue.boardId, kind: "INPROGRESS" },
+      select: { id: true, kind: true },
+    });
+    let moved = false;
+    if (inProgress && issue.sectionId !== inProgress.id && canMove(issue.section.kind, inProgress.kind)) {
+      const last = await tx.issue.findFirst({
+        where: { sectionId: inProgress.id },
+        orderBy: { position: "desc" },
+        select: { position: true },
+      });
+      const update = await tx.issue.updateMany({
+        where: { id: issueId, sectionId: issue.sectionId },
+        data: {
+          sectionId: inProgress.id,
+          position: (last?.position ?? 0) + POSITION_GAP,
+          version: { increment: 1 },
+        },
+      });
+      if (update.count === 0) throw new HttpError(409, "The card was moved by someone else — reload and try again");
+      moved = true;
+    }
+
+    const updated = toIssueDto(
+      await tx.issue.findUniqueOrThrow({
+        relationLoadStrategy: "join",
+        where: { id: issueId },
+        select: issueSelect,
+      }),
+    );
+    return { issue: updated, moved, assigned };
+  });
+
+  publish(result.issue.boardId, {
+    type: result.moved ? "issue_moved" : "issue_updated",
+    issue: result.issue,
+  });
+  res.json(result);
+});
+
 /**
  * Everything the issue detail page shows, in one request and one statement.
  * Membership is a condition on the row rather than a query before it, the
