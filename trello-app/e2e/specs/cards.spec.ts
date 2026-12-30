@@ -114,7 +114,13 @@ test("a card opens its issue page by pointer and by keyboard", async ({ page, ap
   const sealed = await api.createIssue(board.section("DONE").id, "Weekly ledger reconciled");
   await page.goto(`/boards/${board.id}`);
 
-  const card = page.getByRole("button", { name: new RegExp(issue.key) });
+  // The card's accessible name is exactly "title key" — aria-labelledby on the
+  // <li role="button"> names it from its title and key spans alone — so matching
+  // the name in full keeps this clear of Phase 5's copy-branch button nested
+  // inside the card ("Copy branch name for ZEP-2"), which a loose /ZEP-2/ regex
+  // also matches and strict mode rejects as two matches for one locator. (The
+  // done checkbox carries role="checkbox", so it never matched even before.)
+  const card = page.getByRole("button", { name: `${issue.title} ${issue.key}`, exact: true });
   // The card separates a click from a drop by how far the pointer travelled
   // between down and up, so a plain click — no movement — has to open the page.
   await card.click();
@@ -126,6 +132,10 @@ test("a card opens its issue page by pointer and by keyboard", async ({ page, ap
   await expect(page.getByText(`${issue.key} · ${board.title} · To Do`)).toBeVisible();
   await expect(page.getByLabel("Title", { exact: true })).toHaveValue("Refund the cancelled order");
   await expect(page.getByLabel("Description", { exact: true })).toHaveValue("");
+  // Phase 6 folded comments into the activity timeline behind All / Comments /
+  // Activity tabs, and the All tab already lists the card's creation event, so
+  // a card with no comments only says so under the Comments filter.
+  await page.getByRole("button", { name: "Comments" }).click();
   await expect(page.getByText("No comments yet.")).toBeVisible();
   await expect(page.getByText("Nobody yet.")).toBeVisible();
   await expect(page.getByText("No labels.")).toBeVisible();
@@ -153,7 +163,10 @@ test("a card opens its issue page by pointer and by keyboard", async ({ page, ap
   // event reaches React. That is the only path on which the handler is live
   // today — the other four columns are a real keyboard gap in the component,
   // not something to assert away here.
-  await page.getByRole("button", { name: new RegExp(sealed.key) }).press("Enter");
+  // The same exact-name locator as the pointer half above, for the same
+  // reason: only the card itself is named "title key", and only the card's own
+  // keydown handler opens the page.
+  await page.getByRole("button", { name: `${sealed.title} ${sealed.key}`, exact: true }).press("Enter");
   await expect(page).toHaveURL(new RegExp(`/boards/${board.id}/issues/${sealed.id}$`));
 });
 
