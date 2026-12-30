@@ -30,6 +30,7 @@ import {
   addAssignee,
   addComment,
   addLabel,
+  createIssue,
   createLabel,
   deleteIssue,
   deleteLabel,
@@ -47,6 +48,7 @@ import {
   type IssueActivityType,
   type IssueDetail,
   type Priority,
+  type Section as BoardSection,
 } from "@/lib/api";
 import { formatCheckoutCommand, formatIssueBranchName } from "@/lib/git-branch";
 import { PRIORITY_MARK, avatarTint, initials, labelClass } from "@/lib/issue-style";
@@ -154,6 +156,17 @@ function IssuePage() {
             <div className="min-w-0">
               {/* The title is what a person came here for; the key is how they
                   would cite it. Headline the former, keep the latter one line down. */}
+              {issue?.parent && (
+                <Link
+                  to="/boards/$boardId/issues/$issueId"
+                  params={{ boardId, issueId: issue.parent.id }}
+                  className="text-text-subtle hover:bg-surface-hover mb-1 inline-flex max-w-full items-center gap-1.5 self-start rounded-full px-2 py-1 text-xs transition-colors"
+                >
+                  <span className="text-text-subtlest">Parent</span>
+                  <span className="font-medium">{issue.parent.key}</span>
+                  <span className="truncate">{issue.parent.title}</span>
+                </Link>
+              )}
               <h1 className="text-text-strong truncate text-lg font-semibold">{issue?.title ?? "Issue"}</h1>
               <p className="text-text-subtlest truncate text-xs">
                 {issue ? `${issue.key} · ${issue.boardTitle} · ${issue.section.title}` : ""}
@@ -175,6 +188,9 @@ function IssuePage() {
             <div className="mx-auto grid w-full max-w-5xl gap-6 px-6 py-8 lg:grid-cols-[1fr_18rem]">
               <div className="flex min-w-0 flex-col gap-6">
                 <TitleAndDescription issue={issue} onSaved={mergeIssue} />
+                {!issue.parent && (
+                  <SubIssues issue={issue} boardId={boardId} sections={boardData?.sections ?? []} />
+                )}
                 <ActivityFeed issue={issue} onAdded={(c) => setIssue({ ...issue, comments: [...issue.comments, c] })} />
               </div>
 
@@ -207,6 +223,132 @@ function Section({ title, children }: { title: string; children: React.ReactNode
       <h2 className="text-text-subtlest text-xs font-bold tracking-wide uppercase">{title}</h2>
       {children}
     </section>
+  );
+}
+
+function SubIssues({
+  issue,
+  boardId,
+  sections,
+}: {
+  issue: IssueDetail;
+  boardId: string;
+  sections: BoardSection[];
+}) {
+  const queryClient = useQueryClient();
+  const [title, setTitle] = useState("");
+  const todo = sections.find((section) => section.kind === "TODO");
+  const refresh = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["issue", issue.id] }),
+      queryClient.invalidateQueries({ queryKey: ["sections", boardId] }),
+    ]);
+  const add = useMutation({
+    mutationFn: () => {
+      if (!todo) throw new Error("The board has no To Do column");
+      return createIssue({ sectionId: todo.id, title: title.trim(), parentId: issue.id });
+    },
+    onSuccess: async () => {
+      setTitle("");
+      await refresh();
+    },
+  });
+  const unlink = useMutation({
+    mutationFn: (subIssueId: string) => updateIssue(subIssueId, { parentId: null }),
+    onSuccess: () => refresh(),
+  });
+  const complete = issue.subIssues.filter((subIssue) => subIssue.isDone).length;
+  const total = issue.subIssues.length;
+
+  return (
+    <Section title="Sub-Issues">
+      <div className="flex flex-col gap-3">
+        <div className="flex items-center gap-3">
+          <div
+            className="bg-surface-subtle h-1.5 min-w-0 flex-1 overflow-hidden rounded-full"
+            role="progressbar"
+            aria-label="Sub-issue progress"
+            aria-valuenow={complete}
+            aria-valuemin={0}
+            aria-valuemax={Math.max(total, 1)}
+          >
+            <div
+              className="bg-success-text h-full rounded-full transition-[width]"
+              style={{ width: `${total ? (complete / total) * 100 : 0}%` }}
+            />
+          </div>
+          <span className="text-text-subtlest shrink-0 text-xs">
+            {complete} / {total} done
+          </span>
+        </div>
+
+        {issue.subIssues.length > 0 && (
+          <ul className="border-border-subtle divide-border-subtle divide-y overflow-hidden rounded-md border">
+            {issue.subIssues.map((subIssue) => (
+              <li key={subIssue.id} className="flex min-w-0 items-center gap-2 px-3 py-2">
+                <Link
+                  to="/boards/$boardId/issues/$issueId"
+                  params={{ boardId, issueId: subIssue.id }}
+                  className="hover:bg-surface-hover flex min-w-0 flex-1 items-center gap-2 rounded-sm text-sm"
+                >
+                  <span className="text-text-subtle shrink-0 text-[11px] font-medium">{subIssue.key}</span>
+                  <span className="text-text-strong min-w-0 flex-1 truncate">{subIssue.title}</span>
+                  <span
+                    className={cn(
+                      "shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium",
+                      subIssue.isDone ? "bg-success-subtle text-success-text" : "bg-surface-subtle text-text-subtle",
+                    )}
+                  >
+                    {subIssue.sectionTitle}
+                  </span>
+                  {subIssue.priority && (
+                    <span
+                      className={cn("shrink-0 text-[11px] font-bold", PRIORITY_MARK[subIssue.priority].className)}
+                      title={`${PRIORITY_MARK[subIssue.priority].label} priority`}
+                    >
+                      {PRIORITY_MARK[subIssue.priority].glyph}
+                    </span>
+                  )}
+                </Link>
+                <button
+                  type="button"
+                  aria-label={`Unlink ${subIssue.key}`}
+                  title="Unlink sub-issue"
+                  disabled={unlink.isPending}
+                  onClick={() => unlink.mutate(subIssue.id)}
+                  className="text-text-subtlest hover:bg-surface-hover hover:text-text-strong rounded p-1 text-sm"
+                >
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <form
+          className="flex items-center gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (todo && title.trim() && !add.isPending) add.mutate();
+          }}
+        >
+          <Input
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+            placeholder="Add sub-issue"
+            aria-label="Add sub-issue"
+            className="h-8 text-sm"
+            disabled={!todo || add.isPending}
+          />
+          <Button type="submit" size="sm" variant="outline" disabled={!todo || !title.trim() || add.isPending}>
+            Add
+          </Button>
+        </form>
+        {!todo && <p className="text-destructive text-xs">The board has no To Do column.</p>}
+        {add.error && <p className="text-destructive text-xs">{add.error.message}</p>}
+        {unlink.error && <p className="text-destructive text-xs">{unlink.error.message}</p>}
+      </div>
+    </Section>
   );
 }
 

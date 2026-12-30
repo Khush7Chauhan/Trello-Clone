@@ -182,6 +182,7 @@ model Issue {
   description  String?
   sectionId    String
   boardId      String
+  parentId     String?
   number       Int
   position     Float
   // Bumped on every write; clients drop events older than what they hold.
@@ -192,6 +193,8 @@ model Issue {
 
   section   Section        @relation(fields: [sectionId], references: [id], onDelete: Cascade)
   board     Board          @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  parent    Issue?         @relation("IssueSubIssues", fields: [parentId], references: [id], onDelete: SetNull)
+  subIssues Issue[]        @relation("IssueSubIssues")
   assignees IssueMapping[]
   labels    IssueLabel[]
   comments  Comment[]
@@ -200,6 +203,7 @@ model Issue {
   @@unique([boardId, number])
   @@unique([boardId, githubNumber])
   @@index([sectionId, position])
+  @@index([parentId])
 }
 
 // Join table for the User <-> Issue many-to-many ("Issues mapping" in the design)

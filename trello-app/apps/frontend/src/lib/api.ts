@@ -73,6 +73,9 @@ export type Issue = {
   position: number;
   sectionId: string;
   boardId: string;
+  parentId: string | null;
+  subIssueCount: number;
+  completedSubIssueCount: number;
   version: number;
   /** The GitHub issue this card mirrors, when the board has a linked repository. */
   githubNumber: number | null;
@@ -119,6 +122,17 @@ export type IssueActivity = {
 /** Everything the issue detail page renders. */
 export type IssueDetail = Issue & {
   section: { id: string; title: string; kind: SectionKind | null };
+  parent: { id: string; number: number; key: string; title: string; sectionTitle: string } | null;
+  subIssues: {
+    id: string;
+    number: number;
+    key: string;
+    title: string;
+    priority: Priority | null;
+    sectionId: string;
+    sectionTitle: string;
+    isDone: boolean;
+  }[];
   comments: Comment[];
   activities: IssueActivity[];
   organizationId: string;
@@ -278,7 +292,7 @@ export const searchWorkspace = (q: string, orgId?: string) => {
 /** The whole board in one round trip, plus the tab's room token for the socket relay. */
 export const getSections = (boardId: string) => request<BoardData>(`/sections?boardId=${boardId}`);
 
-export const createIssue = (input: { sectionId: string; title: string }) =>
+export const createIssue = (input: { sectionId: string; title: string; parentId?: string | null }) =>
   request<Issue>("/issue", { method: "POST", body: JSON.stringify(input) });
 
 export const moveIssue = (input: { issueId: string; sectionId: string; position?: number }) =>
@@ -345,7 +359,7 @@ export const getIssue = (issueId: string) => request<IssueDetail>(`/issue/${issu
 
 export const updateIssue = (
   issueId: string,
-  input: { title?: string; description?: string | null; priority?: Priority | null },
+  input: { title?: string; description?: string | null; priority?: Priority | null; parentId?: string | null },
 ) => request<Issue>(`/issue/${issueId}`, { method: "PUT", body: JSON.stringify(input) });
 
 /**

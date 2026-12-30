@@ -1,7 +1,7 @@
 /** src/routes/boards/$boardId_.issues.index.tsx -> "/boards/$boardId/issues" — every issue on the board in one list. */
 import { useQuery } from "@tanstack/react-query";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { ArrowLeft, ExternalLink, GitPullRequest, Search } from "lucide-react";
+import { ArrowLeft, ExternalLink, GitBranchPlus, GitPullRequest, ListChecks, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { AppNavbar } from "@/components/app/app-navbar";
@@ -128,6 +128,11 @@ function IssuesList() {
                           className="hover:bg-surface-hover flex items-center gap-3 px-4 py-2.5 transition-colors"
                         >
                           <span className="text-text-subtle w-20 shrink-0 text-xs font-medium">{issue.key}</span>
+                          {issue.parentId && (
+                            <span className="text-text-subtlest" title="Sub-issue" aria-label="Sub-issue">
+                              <GitBranchPlus className="size-3" aria-hidden />
+                            </span>
+                          )}
 
                           {issue.priority && (
                             <span
@@ -139,6 +144,20 @@ function IssuesList() {
                           )}
 
                           <span className="text-text-strong min-w-0 flex-1 truncate text-sm">{issue.title}</span>
+                          {issue.subIssueCount > 0 && (
+                            <span
+                              className={cn(
+                                "inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium",
+                                issue.completedSubIssueCount === issue.subIssueCount
+                                  ? "bg-success-subtle text-success-text"
+                                  : "text-text-subtlest",
+                              )}
+                              title={`${issue.completedSubIssueCount} of ${issue.subIssueCount} sub-issues done`}
+                            >
+                              <ListChecks className="size-3" aria-hidden />
+                              {issue.completedSubIssueCount}/{issue.subIssueCount}
+                            </span>
+                          )}
 
                           <span className="hidden shrink-0 gap-1 md:flex">
                             {issue.labels.slice(0, 2).map((l) => (

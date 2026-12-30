@@ -1,7 +1,7 @@
 import { useDraggable } from "@dnd-kit/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { GitBranch, GitPullRequest, Square, SquareCheck } from "lucide-react";
+import { GitBranch, GitBranchPlus, GitPullRequest, ListChecks, Square, SquareCheck } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { getIssue, type Issue, type SectionKind } from "@/lib/api";
@@ -158,6 +158,26 @@ export function IssueCard({
         <span id={`${domId}-key`} className="text-text-subtle text-[11px] font-medium">
           {issue.key}
         </span>
+        {issue.parentId && (
+          <span className="text-text-subtlest" title="Sub-issue" aria-label="Sub-issue">
+            <GitBranchPlus className="size-3" aria-hidden />
+          </span>
+        )}
+        {issue.subIssueCount > 0 && (
+          <span
+            className={cn(
+              "inline-flex items-center gap-1 rounded px-1 py-0.5 text-[10px] font-medium",
+              issue.completedSubIssueCount === issue.subIssueCount
+                ? "bg-success-subtle text-success-text"
+                : "text-text-subtlest",
+            )}
+            title={`${issue.completedSubIssueCount} of ${issue.subIssueCount} sub-issues done`}
+            aria-label={`${issue.completedSubIssueCount} of ${issue.subIssueCount} sub-issues done`}
+          >
+            <ListChecks className="size-3" aria-hidden />
+            {issue.completedSubIssueCount}/{issue.subIssueCount}
+          </span>
+        )}
         <button
           type="button"
           aria-label={`Copy branch name for ${issue.key}`}
