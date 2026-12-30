@@ -4,7 +4,7 @@ import cors from "cors";
 import jwt from "jsonwebtoken";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { prisma } from "db/client";
+import { prisma, type Prisma } from "db/client";
 import {
   RecentDeliveries,
   issuesEvent,
@@ -234,28 +234,60 @@ const issueSelect = {
   position: true,
   sectionId: true,
   boardId: true,
+  parentId: true,
   version: true,
   githubNumber: true,
   priority: true,
+  _count: { select: { subIssues: true } },
+  subIssues: {
+    where: { section: { kind: "DONE" } },
+    select: { section: { select: { kind: true } } },
+  },
   board: { select: { keyPrefix: true } },
   assignees: { select: { user: { select: { id: true, email: true } } } },
   labels: { select: { label: { select: { id: true, name: true, color: true } } } },
 } as const;
 
-type IssueRow = Omit<IssueDto, "key" | "assignees" | "labels"> & {
+type IssueRow = Omit<IssueDto, "key" | "assignees" | "labels" | "subIssueCount" | "completedSubIssueCount"> & {
+  _count: { subIssues: number };
+  subIssues: { section: { kind: string | null } }[];
   board: { keyPrefix: string };
   assignees: { user: UserRef }[];
   labels: { label: LabelDto }[];
 };
 
 /** Flattens the join rows so clients get plain arrays, not `{ user: … }` wrappers. */
-function toIssueDto({ board, assignees, labels, ...issue }: IssueRow): IssueDto {
+function toIssueDto({ board, assignees, labels, _count, subIssues, ...issue }: IssueRow): IssueDto {
   return {
     ...issue,
     key: issueKey(board.keyPrefix, issue.number),
     assignees: assignees.map((a) => a.user),
     labels: labels.map((l) => l.label),
+    subIssueCount: _count.subIssues,
+    completedSubIssueCount: subIssues.filter((child) => child.section.kind === "DONE").length,
   };
+}
+
+type IssueActivityType =
+  | "CREATED"
+  | "MOVED"
+  | "PRIORITY_CHANGED"
+  | "ASSIGNEE_ADDED"
+  | "ASSIGNEE_REMOVED"
+  | "LABEL_ADDED"
+  | "LABEL_REMOVED"
+  | "GITHUB_SYNCED";
+
+async function recordActivity(
+  txOrDb: Pick<typeof prisma, "issueActivity">,
+  input: {
+    issueId: string;
+    actorId: string | null;
+    type: IssueActivityType;
+    metadata: Prisma.InputJsonObject;
+  },
+): Promise<void> {
+  await txOrDb.issueActivity.create({ data: input });
 }
 
 /** Boards created before columns had kinds get the five defaults on first read. */
@@ -291,15 +323,13 @@ async function createCard(input: {
   sectionId: string;
   title: string;
   description: string | null;
+  parentId?: string | null;
   githubNumber?: number;
+  actorId: string | null;
+  source: "user" | "github";
 }): Promise<IssueDto> {
-  // One statement, one round trip. The counter update takes the board's row
-  // lock, so two creates on one board still serialize; the position is the
-  // section's last plus a gap. Two creates racing into the same section can
-  // read the same "last" (a statement sees one snapshot) and tie on position —
-  // every reader orders ties by number, so the later card still sorts last.
-  // The interactive transaction this replaces cost five trips: begin, update,
-  // read, insert, commit — a second and a quarter from another region.
+  // The counter update takes the board's row lock, so creates on one board
+  // serialize. A same-section position tie is ordered by issue number.
   type Row = {
     id: string;
     number: number;
@@ -308,31 +338,74 @@ async function createCard(input: {
     position: number;
     sectionId: string;
     boardId: string;
+    parentId: string | null;
     version: number;
     githubNumber: number | null;
     priority: IssueDto["priority"];
     keyPrefix: string;
   };
-  const [row] = await prisma.$queryRaw<Row[]>`
-    WITH counter AS (
-      UPDATE "Board" SET "issueCounter" = "issueCounter" + 1
-      WHERE id = ${input.boardId}
-      RETURNING "issueCounter", "keyPrefix"
-    ), last AS (
-      SELECT COALESCE(MAX(position), 0) AS position FROM "Issue" WHERE "sectionId" = ${input.sectionId}
-    ), inserted AS (
-      INSERT INTO "Issue" (id, "sectionId", "boardId", number, title, description, "githubNumber", position, version)
-      SELECT gen_random_uuid()::text, ${input.sectionId}::text, ${input.boardId}::text, counter."issueCounter",
-             ${input.title}::text, ${input.description}::text, ${input.githubNumber ?? null}::int,
-             last.position + ${POSITION_GAP}::double precision, 0
-      FROM counter, last
-      RETURNING id, "sectionId", "boardId", number, title, description, "githubNumber", position, version, priority
-    )
-    SELECT inserted.*, counter."keyPrefix" FROM inserted, counter
-  `;
-  if (!row) throw new HttpError(404, "Not found"); // the board is gone
-  const { keyPrefix, ...issue } = row;
-  return { ...issue, key: issueKey(keyPrefix, issue.number), assignees: [], labels: [] };
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Board" WHERE id = ${input.boardId} FOR UPDATE`;
+    if (input.parentId) await validateSubIssueParent(tx, input.parentId, input.boardId);
+    const [row] = await tx.$queryRaw<Row[]>`
+      WITH counter AS (
+        UPDATE "Board" SET "issueCounter" = "issueCounter" + 1
+        WHERE id = ${input.boardId}
+        RETURNING "issueCounter", "keyPrefix"
+      ), last AS (
+        SELECT COALESCE(MAX(position), 0) AS position FROM "Issue" WHERE "sectionId" = ${input.sectionId}
+      ), inserted AS (
+        INSERT INTO "Issue" (id, "sectionId", "boardId", "parentId", number, title, description, "githubNumber", position, version)
+        SELECT gen_random_uuid()::text, ${input.sectionId}::text, ${input.boardId}::text,
+               ${input.parentId ?? null}::text, counter."issueCounter", ${input.title}::text, ${input.description}::text, ${input.githubNumber ?? null}::int,
+               last.position + ${POSITION_GAP}::double precision, 0
+        FROM counter, last
+        RETURNING id, "sectionId", "boardId", "parentId", number, title, description, "githubNumber", position, version, priority
+      )
+      SELECT inserted.*, counter."keyPrefix" FROM inserted, counter
+    `;
+    if (!row) throw new HttpError(404, "Not found"); // the board is gone
+    const { keyPrefix, ...issue } = row;
+    const created = {
+      ...issue,
+      key: issueKey(keyPrefix, issue.number),
+      assignees: [],
+      labels: [],
+      subIssueCount: 0,
+      completedSubIssueCount: 0,
+    };
+    await recordActivity(tx, {
+      issueId: created.id,
+      actorId: input.actorId,
+      type: "CREATED",
+      metadata: { source: input.source, githubNumber: input.githubNumber ?? null },
+    });
+    if (input.source === "github") {
+      await recordActivity(tx, {
+        issueId: created.id,
+        actorId: null,
+        type: "GITHUB_SYNCED",
+        metadata: { githubAction: "opened", githubNumber: input.githubNumber ?? created.number, githubType: "issue" },
+      });
+    }
+    return created;
+  });
+}
+
+async function validateSubIssueParent(
+  tx: Prisma.TransactionClient,
+  parentId: string,
+  boardId: string,
+  issueId?: string,
+): Promise<void> {
+  if (parentId === issueId) throw new HttpError(400, "An issue cannot be its own parent");
+  const parent = await tx.issue.findUnique({
+    where: { id: parentId },
+    select: { boardId: true, parentId: true },
+  });
+  if (!parent) throw new HttpError(400, "Parent issue does not exist");
+  if (parent.boardId !== boardId) throw new HttpError(400, "Parent issue must belong to the same board");
+  if (parent.parentId !== null) throw new HttpError(400, "Sub-issues cannot have their own sub-issues");
 }
 
 /**
@@ -345,6 +418,8 @@ async function moveIssueTo(
   opts: {
     position?: number;
     enforceRules: boolean;
+    actorId?: string | null;
+    githubSync?: { githubAction: string; githubNumber: number; githubType: "issue" | "pull_request" };
     /**
      * The GitHub issue number whose event caused this move. Only that issue's
      * own state is left alone; a move caused by a *pull request* still closes
@@ -370,14 +445,45 @@ async function moveIssueTo(
   const position = opts.position ?? (await nextIssuePosition(sectionId));
   // Guarded write: it only lands if the card is still where the check saw it,
   // so two racing moves cannot combine into a transition the table forbids.
-  const { count } = await prisma.issue.updateMany({
-    where: { id: issueId, sectionId: issue.sectionId },
-    data: { sectionId, position, version: { increment: 1 } },
-  });
-  if (count === 0) throw new HttpError(409, "The card was moved by someone else — reload and try again");
+  const updated = await prisma.$transaction(async (tx) => {
+    const { count } = await tx.issue.updateMany({
+      where: { id: issueId, sectionId: issue.sectionId },
+      data: { sectionId, position, version: { increment: 1 } },
+    });
+    if (count === 0) throw new HttpError(409, "The card was moved by someone else — reload and try again");
 
-  const updated = toIssueDto(await prisma.issue.findUniqueOrThrow({ relationLoadStrategy: "join", where: { id: issueId }, select: issueSelect }));
+    if (issue.sectionId !== sectionId) {
+      await recordActivity(tx, {
+        issueId,
+        actorId: opts.actorId ?? null,
+        type: "MOVED",
+        metadata: {
+          fromSection: issue.section.title,
+          toSection: target.title,
+          fromSectionId: issue.sectionId,
+          toSectionId: sectionId,
+        },
+      });
+    }
+    if (opts.githubSync) {
+      await recordActivity(tx, {
+        issueId,
+        actorId: null,
+        type: "GITHUB_SYNCED",
+        metadata: opts.githubSync,
+      });
+    }
+
+    return toIssueDto(
+      await tx.issue.findUniqueOrThrow({
+        relationLoadStrategy: "join",
+        where: { id: issueId },
+        select: issueSelect,
+      }),
+    );
+  });
   publish(updated.boardId, { type: "issue_moved", issue: updated });
+  await publishParentProgress(issue.parentId);
   if (issue.sectionId !== sectionId) {
     // Dragging a mirrored card into Done closes its GitHub issue (and out of
     // Done, back into a workflow column, reopens it). Two guards: the event
@@ -909,9 +1015,24 @@ app.delete("/section/:sectionId", requireAuth, async (req, res) => {
   // The five workflow columns are the contract the automation depends on.
   if (section.kind !== null) throw new HttpError(409, "Default columns cannot be deleted");
 
+  const removedIssues = await prisma.issue.findMany({
+    where: { sectionId },
+    select: { id: true, parentId: true },
+  });
+  const parentIds = [...new Set(removedIssues.flatMap((issue) => (issue.parentId ? [issue.parentId] : [])))];
+  const deletedParentIds = removedIssues.filter((issue) => issue.parentId === null).map((issue) => issue.id);
+  const detachedChildren = deletedParentIds.length
+    ? await prisma.issue.findMany({
+        where: { parentId: { in: deletedParentIds }, sectionId: { not: sectionId } },
+        select: { id: true },
+      })
+    : [];
+
   // Cascades to the issues in the column.
   await prisma.section.delete({ where: { id: sectionId } });
   publish(section.boardId, { type: "section_deleted", sectionId });
+  await Promise.all(parentIds.map(publishParentProgress));
+  await Promise.all(detachedChildren.map((child) => publishIssue(child.id)));
   res.status(204).end();
 });
 
@@ -956,15 +1077,21 @@ app.get("/issues", requireAuth, async (req, res) => {
 });
 
 app.post("/issue", requireAuth, async (req, res) => {
+  const userId = auth(req);
   const body = parse(
-    z.object({ sectionId: z.uuid(), title, description: z.string().max(10_000).optional() }),
+    z.object({
+      sectionId: z.uuid(),
+      title,
+      description: z.string().max(10_000).optional(),
+      parentId: z.uuid().nullable().optional(),
+    }),
     req.body,
     "body",
   );
   // One statement: the section, and that the caller belongs to its workspace.
   // Answers 404 for a non-member, as requireMember does.
   const section = await prisma.section.findFirst({
-    where: { id: body.sectionId, board: { organization: { members: { some: { userId: auth(req) } } } } },
+    where: { id: body.sectionId, board: { organization: { members: { some: { userId } } } } },
     select: { boardId: true },
   });
   if (!section) throw new HttpError(404, "Not found");
@@ -974,8 +1101,12 @@ app.post("/issue", requireAuth, async (req, res) => {
     sectionId: body.sectionId,
     title: body.title,
     description: body.description ?? null,
+    parentId: body.parentId,
+    actorId: userId,
+    source: "user",
   });
   publish(issue.boardId, { type: "issue_added", issue });
+  await publishParentProgress(issue.parentId);
   // If the board mirrors to GitHub, the issue is created there too. Off the
   // response path: the card already exists, and GitHub must not delay it.
   void mirrorCardToGitHub(issue);
@@ -998,9 +1129,20 @@ async function mirrorCardToGitHub(issue: IssueDto): Promise<void> {
     });
     // GitHub may deliver issues.opened before this write lands. Claiming the
     // number only while the card is still unlinked makes the two orders agree.
-    const { count } = await prisma.issue.updateMany({
-      where: { id: issue.id, githubNumber: null },
-      data: { githubNumber: created.number, version: { increment: 1 } },
+    const { count } = await prisma.$transaction(async (tx) => {
+      const result = await tx.issue.updateMany({
+        where: { id: issue.id, githubNumber: null },
+        data: { githubNumber: created.number, version: { increment: 1 } },
+      });
+      if (result.count > 0) {
+        await recordActivity(tx, {
+          issueId: issue.id,
+          actorId: null,
+          type: "GITHUB_SYNCED",
+          metadata: { githubAction: "created", githubNumber: created.number, githubType: "issue" },
+        });
+      }
+      return result;
     });
     if (count === 0) {
       console.log(`[github] ${issue.key} was already linked while creating issue #${created.number} — left as is`);
@@ -1025,7 +1167,13 @@ app.put("/issue/move", requireAuth, async (req, res) => {
   );
 
   await requireMember(userId, await orgOfIssue(body.issueId));
-  res.json(await moveIssueTo(body.issueId, body.sectionId, { position: body.position, enforceRules: true }));
+  res.json(
+    await moveIssueTo(body.issueId, body.sectionId, {
+      position: body.position,
+      enforceRules: true,
+      actorId: userId,
+    }),
+  );
 });
 
 app.post("/issue/:issueId/start-work", requireAuth, async (req, res) => {
@@ -1037,8 +1185,9 @@ app.post("/issue/:issueId/start-work", requireAuth, async (req, res) => {
       where: { id: issueId, board: { organization: { members: { some: { userId } } } } },
       select: {
         boardId: true,
+        parentId: true,
         sectionId: true,
-        section: { select: { kind: true } },
+        section: { select: { kind: true, title: true } },
         assignees: { where: { userId }, select: { id: true } },
       },
     });
@@ -1051,11 +1200,18 @@ app.post("/issue/:issueId/start-work", requireAuth, async (req, res) => {
         create: { userId, issueId },
         update: {},
       });
+      const actor = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true } });
+      await recordActivity(tx, {
+        issueId,
+        actorId: userId,
+        type: "ASSIGNEE_ADDED",
+        metadata: { targetEmail: actor.email, targetId: userId },
+      });
     }
 
     const inProgress = await tx.section.findFirst({
       where: { boardId: issue.boardId, kind: "INPROGRESS" },
-      select: { id: true, kind: true },
+      select: { id: true, kind: true, title: true },
     });
     let moved = false;
     if (inProgress && issue.sectionId !== inProgress.id && canMove(issue.section.kind, inProgress.kind)) {
@@ -1073,6 +1229,17 @@ app.post("/issue/:issueId/start-work", requireAuth, async (req, res) => {
         },
       });
       if (update.count === 0) throw new HttpError(409, "The card was moved by someone else — reload and try again");
+      await recordActivity(tx, {
+        issueId,
+        actorId: userId,
+        type: "MOVED",
+        metadata: {
+          fromSection: issue.section.title,
+          toSection: inProgress.title,
+          fromSectionId: issue.sectionId,
+          toSectionId: inProgress.id,
+        },
+      });
       moved = true;
     }
 
@@ -1090,6 +1257,7 @@ app.post("/issue/:issueId/start-work", requireAuth, async (req, res) => {
     type: result.moved ? "issue_moved" : "issue_updated",
     issue: result.issue,
   });
+  await publishParentProgress(result.issue.parentId);
   res.json(result);
 });
 
@@ -1109,6 +1277,27 @@ app.get("/issue/:issueId", requireAuth, async (req, res) => {
     select: {
       ...issueSelect,
       section: { select: { id: true, title: true, kind: true } },
+      parent: {
+        select: {
+          id: true,
+          number: true,
+          title: true,
+          board: { select: { keyPrefix: true } },
+          section: { select: { title: true } },
+        },
+      },
+      subIssues: {
+        orderBy: [{ number: "asc" }],
+        select: {
+          id: true,
+          number: true,
+          title: true,
+          priority: true,
+          sectionId: true,
+          section: { select: { title: true, kind: true } },
+          board: { select: { keyPrefix: true } },
+        },
+      },
       board: {
         select: {
           keyPrefix: true,
@@ -1121,17 +1310,51 @@ app.get("/issue/:issueId", requireAuth, async (req, res) => {
         orderBy: { createdAt: "asc" },
         select: { id: true, content: true, createdAt: true, user: { select: { id: true, email: true } } },
       },
+      activities: {
+        orderBy: { createdAt: "asc" },
+        select: {
+          id: true,
+          type: true,
+          metadata: true,
+          createdAt: true,
+          actor: { select: { id: true, email: true } },
+        },
+      },
     },
   });
   // Missing and not-a-member are one answer, as everywhere else.
   if (!issue) throw new HttpError(404, "Not found");
 
-  const { comments, section, board, ...row } = issue;
+  const { comments, activities, section, board, parent, subIssues, ...row } = issue;
   const repository = board.integrations[0]?.externalId ?? null;
   res.json({
-    ...toIssueDto({ ...row, board }),
+    ...toIssueDto({
+      ...row,
+      board,
+      subIssues: subIssues.map(({ section: childSection }) => ({ section: childSection })),
+    }),
     section,
+    parent: parent
+      ? {
+          id: parent.id,
+          number: parent.number,
+          key: issueKey(parent.board.keyPrefix, parent.number),
+          title: parent.title,
+          sectionTitle: parent.section.title,
+        }
+      : null,
+    subIssues: subIssues.map((child) => ({
+      id: child.id,
+      number: child.number,
+      key: issueKey(child.board.keyPrefix, child.number),
+      title: child.title,
+      priority: child.priority,
+      sectionId: child.sectionId,
+      sectionTitle: child.section.title,
+      isDone: child.section.kind === "DONE",
+    })),
     comments,
+    activities,
     // The page needs the workspace to offer its members as assignees.
     organizationId: board.organizationId,
     boardTitle: board.title,
@@ -1147,33 +1370,76 @@ app.get("/issue/:issueId", requireAuth, async (req, res) => {
 async function publishIssue(issueId: string): Promise<IssueDto> {
   const issue = toIssueDto(await prisma.issue.findUniqueOrThrow({ relationLoadStrategy: "join", where: { id: issueId }, select: issueSelect }));
   publish(issue.boardId, { type: "issue_updated", issue });
+  await publishParentProgress(issue.parentId);
   return issue;
+}
+
+async function publishParentProgress(parentId: string | null | undefined): Promise<void> {
+  if (!parentId) return;
+  const { count } = await prisma.issue.updateMany({
+    where: { id: parentId },
+    data: { version: { increment: 1 } },
+  });
+  if (count === 0) return;
+  const row = await prisma.issue.findUnique({
+    relationLoadStrategy: "join",
+    where: { id: parentId },
+    select: issueSelect,
+  });
+  if (!row) return;
+  const parent = toIssueDto(row);
+  publish(parent.boardId, { type: "issue_updated", issue: parent });
 }
 
 app.post("/issue/:issueId/assignee", requireAuth, async (req, res) => {
   const { issueId } = parse(issueIdParam, req.params, "URL parameters");
+  const actorId = auth(req);
   const body = parse(z.object({ userId: z.uuid() }), req.body, "body");
   const orgId = await orgOfIssue(issueId);
-  await requireMember(auth(req), orgId);
+  await requireMember(actorId, orgId);
   // Only someone already in the organization can be assigned its work.
   await requireMember(body.userId, orgId).catch(() => {
     throw new HttpError(400, "That user is not a member of this workspace");
   });
+  const target = await prisma.user.findUniqueOrThrow({ where: { id: body.userId }, select: { email: true } });
 
-  await prisma.issueMapping.upsert({
-    where: { userId_issueId: { userId: body.userId, issueId } },
-    create: { userId: body.userId, issueId },
-    update: {},
+  await prisma.$transaction(async (tx) => {
+    const { count } = await tx.issueMapping.createMany({
+      data: { userId: body.userId, issueId },
+      skipDuplicates: true,
+    });
+    if (count > 0) {
+      await recordActivity(tx, {
+        issueId,
+        actorId,
+        type: "ASSIGNEE_ADDED",
+        metadata: { targetEmail: target.email, targetId: body.userId },
+      });
+    }
   });
   res.json(await publishIssue(issueId));
 });
 
 app.delete("/issue/:issueId/assignee/:userId", requireAuth, async (req, res) => {
   const { issueId } = parse(issueIdParam, req.params, "URL parameters");
-  const { userId } = parse(z.object({ userId: z.uuid() }), req.params, "URL parameters");
-  await requireMember(auth(req), await orgOfIssue(issueId));
+  const { userId: targetId } = parse(z.object({ userId: z.uuid() }), req.params, "URL parameters");
+  const actorId = auth(req);
+  await requireMember(actorId, await orgOfIssue(issueId));
 
-  await prisma.issueMapping.deleteMany({ where: { issueId, userId } });
+  await prisma.$transaction(async (tx) => {
+    const mapping = await tx.issueMapping.findUnique({
+      where: { userId_issueId: { userId: targetId, issueId } },
+      select: { user: { select: { email: true } } },
+    });
+    if (!mapping) return;
+    await tx.issueMapping.delete({ where: { userId_issueId: { userId: targetId, issueId } } });
+    await recordActivity(tx, {
+      issueId,
+      actorId,
+      type: "ASSIGNEE_REMOVED",
+      metadata: { targetEmail: mapping.user.email, targetId },
+    });
+  });
   res.json(await publishIssue(issueId));
 });
 
@@ -1206,13 +1472,24 @@ app.post("/board/:boardId/label", requireAuth, async (req, res) => {
 
 app.delete("/label/:labelId", requireAuth, async (req, res) => {
   const { labelId } = parse(z.object({ labelId: z.uuid() }), req.params, "URL parameters");
-  const label = await prisma.label.findUnique({ where: { id: labelId }, select: { boardId: true } });
+  const label = await prisma.label.findUnique({ where: { id: labelId }, select: { boardId: true, name: true } });
   if (!label) throw new HttpError(404, "Not found");
-  await requireMember(auth(req), await orgOfBoard(label.boardId));
+  const actorId = auth(req);
+  await requireMember(actorId, await orgOfBoard(label.boardId));
 
-  // The cards that carried it, read before the cascade takes the join rows.
-  const carriers = await prisma.issueLabel.findMany({ where: { labelId }, select: { issueId: true } });
-  await prisma.label.delete({ where: { id: labelId } });
+  const carriers = await prisma.$transaction(async (tx) => {
+    const issueLabels = await tx.issueLabel.findMany({ where: { labelId }, select: { issueId: true } });
+    await tx.label.delete({ where: { id: labelId } });
+    for (const carrier of issueLabels) {
+      await recordActivity(tx, {
+        issueId: carrier.issueId,
+        actorId,
+        type: "LABEL_REMOVED",
+        metadata: { labelName: label.name, labelId },
+      });
+    }
+    return issueLabels;
+  });
   // Deleting a label is a first-class action on the issue page, so every open
   // board hears it: one issue_updated per card the label was on. A card that
   // vanished meanwhile is not a failure of this delete.
@@ -1226,21 +1503,32 @@ app.delete("/label/:labelId", requireAuth, async (req, res) => {
 
 app.post("/issue/:issueId/label", requireAuth, async (req, res) => {
   const { issueId } = parse(issueIdParam, req.params, "URL parameters");
+  const actorId = auth(req);
   const body = parse(z.object({ labelId: z.uuid() }), req.body, "body");
-  await requireMember(auth(req), await orgOfIssue(issueId));
+  await requireMember(actorId, await orgOfIssue(issueId));
 
-  const [issue, label] = await Promise.all([
+  const [issue, boardLabel] = await Promise.all([
     prisma.issue.findUnique({ relationLoadStrategy: "join", where: { id: issueId }, select: { boardId: true } }),
     prisma.label.findUnique({ where: { id: body.labelId }, select: { boardId: true } }),
   ]);
-  if (!issue || !label) throw new HttpError(404, "Not found");
+  if (!issue || !boardLabel) throw new HttpError(404, "Not found");
   // A label belongs to one board; it must not travel to another's cards.
-  if (issue.boardId !== label.boardId) throw new HttpError(400, "That label belongs to another board");
+  if (issue.boardId !== boardLabel.boardId) throw new HttpError(400, "That label belongs to another board");
 
-  await prisma.issueLabel.upsert({
-    where: { issueId_labelId: { issueId, labelId: body.labelId } },
-    create: { issueId, labelId: body.labelId },
-    update: {},
+  const label = await prisma.label.findUniqueOrThrow({ where: { id: body.labelId }, select: { name: true } });
+  await prisma.$transaction(async (tx) => {
+    const { count } = await tx.issueLabel.createMany({
+      data: { issueId, labelId: body.labelId },
+      skipDuplicates: true,
+    });
+    if (count > 0) {
+      await recordActivity(tx, {
+        issueId,
+        actorId,
+        type: "LABEL_ADDED",
+        metadata: { labelName: label.name, labelId: body.labelId },
+      });
+    }
   });
   res.json(await publishIssue(issueId));
 });
@@ -1248,43 +1536,101 @@ app.post("/issue/:issueId/label", requireAuth, async (req, res) => {
 app.delete("/issue/:issueId/label/:labelId", requireAuth, async (req, res) => {
   const { issueId } = parse(issueIdParam, req.params, "URL parameters");
   const { labelId } = parse(z.object({ labelId: z.uuid() }), req.params, "URL parameters");
-  await requireMember(auth(req), await orgOfIssue(issueId));
+  const actorId = auth(req);
+  await requireMember(actorId, await orgOfIssue(issueId));
 
-  await prisma.issueLabel.deleteMany({ where: { issueId, labelId } });
+  await prisma.$transaction(async (tx) => {
+    const issueLabel = await tx.issueLabel.findUnique({
+      where: { issueId_labelId: { issueId, labelId } },
+      select: { label: { select: { name: true } } },
+    });
+    if (!issueLabel) return;
+    await tx.issueLabel.delete({ where: { issueId_labelId: { issueId, labelId } } });
+    await recordActivity(tx, {
+      issueId,
+      actorId,
+      type: "LABEL_REMOVED",
+      metadata: { labelName: issueLabel.label.name, labelId },
+    });
+  });
   res.json(await publishIssue(issueId));
 });
 
 app.put("/issue/:issueId", requireAuth, async (req, res) => {
   const { issueId } = parse(issueIdParam, req.params, "URL parameters");
+  const actorId = auth(req);
   const body = parse(
     z
       .object({
         title: title.optional(),
         description: z.string().max(10_000).nullable().optional(),
         priority: z.enum(PRIORITIES).nullable().optional(),
+        parentId: z.uuid().nullable().optional(),
       })
-      .refine((v) => v.title !== undefined || v.description !== undefined || v.priority !== undefined, {
-        message: "Provide at least one of title, description or priority",
-      }),
+      .refine(
+        (v) =>
+          v.title !== undefined ||
+          v.description !== undefined ||
+          v.priority !== undefined ||
+          v.parentId !== undefined,
+        { message: "Provide at least one of title, description, priority or parentId" },
+      ),
     req.body,
     "body",
   );
-  await requireMember(auth(req), await orgOfIssue(issueId));
+  await requireMember(actorId, await orgOfIssue(issueId));
 
-  const issue = toIssueDto(
-    await prisma.issue.update({
-      relationLoadStrategy: "join",
+  const { issue, previousParentId } = await prisma.$transaction(async (tx) => {
+    const existing = await tx.issue.findUnique({
       where: { id: issueId },
-      data: {
-        title: body.title,
-        description: body.description,
-        priority: body.priority,
-        version: { increment: 1 },
-      },
-      select: issueSelect,
-    }),
-  );
+      select: { boardId: true, parentId: true, priority: true },
+    });
+    if (!existing) throw new HttpError(404, "Not found");
+    let previousParentId = existing.parentId;
+    let previousPriority = existing.priority;
+    if (body.parentId !== undefined) {
+      await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Board" WHERE id = ${existing.boardId} FOR UPDATE`;
+      const current = await tx.issue.findUnique({
+        where: { id: issueId },
+        select: { boardId: true, parentId: true, priority: true },
+      });
+      if (!current) throw new HttpError(404, "Not found");
+      if (body.parentId) {
+        await validateSubIssueParent(tx, body.parentId, current.boardId, issueId);
+      }
+      if (body.parentId && (await tx.issue.count({ where: { parentId: issueId } })) > 0) {
+        throw new HttpError(400, "An issue with sub-issues cannot become a sub-issue");
+      }
+      previousParentId = current.parentId;
+      previousPriority = current.priority;
+    }
+    const updated = toIssueDto(
+      await tx.issue.update({
+        relationLoadStrategy: "join",
+        where: { id: issueId },
+        data: {
+          title: body.title,
+          description: body.description,
+          priority: body.priority,
+          parentId: body.parentId,
+          version: { increment: 1 },
+        },
+        select: issueSelect,
+      }),
+    );
+    if (body.priority !== undefined && previousPriority !== body.priority) {
+      await recordActivity(tx, {
+        issueId,
+        actorId,
+        type: "PRIORITY_CHANGED",
+        metadata: { from: previousPriority, to: updated.priority },
+      });
+    }
+    return { issue: updated, previousParentId };
+  });
   publish(issue.boardId, { type: "issue_updated", issue });
+  await publishParentProgress(issue.parentId);
+  if (previousParentId !== issue.parentId) await publishParentProgress(previousParentId);
   res.json(issue);
 });
 
@@ -1337,16 +1683,22 @@ app.delete("/issue/:issueId", requireAuth, async (req, res) => {
   const existing = await prisma.issue.findFirst({
     relationLoadStrategy: "join",
     where: { id: issueId, board: { organization: { members: { some: { userId: auth(req) } } } } },
-    select: { boardId: true, githubNumber: true },
+    select: { boardId: true, githubNumber: true, parentId: true },
   });
   if (!existing) throw new HttpError(404, "Not found");
   // GitHub first: a refusal there keeps the card, rather than orphaning the issue.
   const github = existing.githubNumber === null ? null : await removeGitHubIssueFor(existing.boardId, existing.githubNumber);
+  const detachedChildren = await prisma.issue.findMany({
+    where: { parentId: issueId },
+    select: { id: true },
+  });
   // deleteMany, not delete: GitHub's issues.deleted echo can arrive through
   // the webhook and remove the row before this line runs. That is success,
   // not a 404.
   await prisma.issue.deleteMany({ where: { id: issueId } });
   publish(existing.boardId, { type: "issue_deleted", issueId });
+  await publishParentProgress(existing.parentId);
+  await Promise.all(detachedChildren.map((child) => publishIssue(child.id)));
   res.json({ github });
 });
 
@@ -1371,6 +1723,7 @@ app.post("/comment", requireAuth, async (req, res) => {
       user: { select: { id: true, email: true } },
     },
   });
+  await publishIssue(body.issueId);
   res.status(201).json(comment);
 });
 
@@ -1399,6 +1752,7 @@ app.put("/comment/:commentId", requireAuth, async (req, res) => {
       user: { select: { id: true, email: true } },
     },
   });
+  await publishIssue(existing.issueId);
   res.json(comment);
 });
 
@@ -1419,6 +1773,7 @@ app.delete("/comment/:commentId", requireAuth, async (req, res) => {
   }
 
   await prisma.comment.delete({ where: { id: commentId } });
+  await publishIssue(existing.issueId);
   res.status(204).end();
 });
 
@@ -1505,7 +1860,8 @@ app.get("/board/:boardId/github/pulls", requireAuth, async (req, res) => {
 /** Pushes an existing card to GitHub as an issue, so the repo side can see it. */
 app.post("/issue/:issueId/github", requireAuth, async (req, res) => {
   const { issueId } = parse(issueIdParam, req.params, "URL parameters");
-  await requireMember(auth(req), await orgOfIssue(issueId));
+  const actorId = auth(req);
+  await requireMember(actorId, await orgOfIssue(issueId));
 
   const card = toIssueDto(await prisma.issue.findUniqueOrThrow({ relationLoadStrategy: "join", where: { id: issueId }, select: issueSelect }));
   if (card.githubNumber !== null) throw new HttpError(409, "That card is already linked to a GitHub issue");
@@ -1519,15 +1875,25 @@ app.post("/issue/:issueId/github", requireAuth, async (req, res) => {
       title: card.title,
       body: `${card.description ?? ""}\n\n---\nTracked as **${card.key}** on ${APP_URL}/boards/${card.boardId}`.trim(),
     });
-    const updated = toIssueDto(
-      await prisma.issue.update({
-        relationLoadStrategy: "join",
-        where: { id: issueId },
-        data: { githubNumber: created.number, version: { increment: 1 } },
-        select: issueSelect,
-      }),
-    );
+    const updated = await prisma.$transaction(async (tx) => {
+      const issue = toIssueDto(
+        await tx.issue.update({
+          relationLoadStrategy: "join",
+          where: { id: issueId },
+          data: { githubNumber: created.number, version: { increment: 1 } },
+          select: issueSelect,
+        }),
+      );
+      await recordActivity(tx, {
+        issueId,
+        actorId,
+        type: "GITHUB_SYNCED",
+        metadata: { githubAction: "pushed", githubNumber: created.number, githubType: "issue" },
+      });
+      return issue;
+    });
     publish(updated.boardId, { type: "issue_updated", issue: updated });
+    await publishParentProgress(updated.parentId);
     await recordGitHub(card.boardId, null);
     res.status(201).json({ issue: updated, url: created.htmlUrl });
   } catch (err) {
@@ -1695,7 +2061,14 @@ async function moveCardOnBoard(boardId: string, move: CardMove): Promise<void> {
     return;
   }
   // No echoOfIssue: a merged pull request SHOULD close the card's linked issue.
-  await moveIssueTo(match.id, target.id, { enforceRules: false });
+  await moveIssueTo(match.id, target.id, {
+    enforceRules: false,
+    githubSync: {
+      githubAction: move.githubAction,
+      githubNumber: move.githubNumber,
+      githubType: "pull_request",
+    },
+  });
   await recordGitHub(boardId, null);
   console.log(`[github] ${move.key} → ${move.kind} (${move.reason})`);
 }
@@ -1729,6 +2102,8 @@ async function applyIssuePlan(boardId: string, plan: IssuePlan): Promise<void> {
       title: plan.title,
       description: plan.body,
       githubNumber: plan.number,
+      actorId: null,
+      source: "github",
     });
     publish(boardId, { type: "issue_added", issue: card });
     await recordGitHub(boardId, null);
@@ -1744,8 +2119,14 @@ async function applyIssuePlan(boardId: string, plan: IssuePlan): Promise<void> {
   if (plan.type === "delete") {
     // deleteMany: the board may have deleted this card itself a moment ago,
     // and this echo arriving second is not an error.
+    const detachedChildren = await prisma.issue.findMany({
+      where: { parentId: existing.id },
+      select: { id: true },
+    });
     await prisma.issue.deleteMany({ where: { id: existing.id } });
     publish(boardId, { type: "issue_deleted", issueId: existing.id });
+    await publishParentProgress(existing.parentId);
+    await Promise.all(detachedChildren.map((child) => publishIssue(child.id)));
     await recordGitHub(boardId, null);
     return;
   }
@@ -1758,15 +2139,25 @@ async function applyIssuePlan(boardId: string, plan: IssuePlan): Promise<void> {
     if (plan.changedBody) data.description = plan.body;
     if (Object.keys(data).length === 0) return;
 
-    const updated = toIssueDto(
-      await prisma.issue.update({
-        relationLoadStrategy: "join",
-        where: { id: existing.id },
-        data: { ...data, version: { increment: 1 } },
-        select: issueSelect,
-      }),
-    );
+    const updated = await prisma.$transaction(async (tx) => {
+      const issue = toIssueDto(
+        await tx.issue.update({
+          relationLoadStrategy: "join",
+          where: { id: existing.id },
+          data: { ...data, version: { increment: 1 } },
+          select: issueSelect,
+        }),
+      );
+      await recordActivity(tx, {
+        issueId: existing.id,
+        actorId: null,
+        type: "GITHUB_SYNCED",
+        metadata: { githubAction: plan.githubAction, githubNumber: plan.number, githubType: "issue" },
+      });
+      return issue;
+    });
     publish(boardId, { type: "issue_updated", issue: updated });
+    await publishParentProgress(updated.parentId);
     await recordGitHub(boardId, null);
     return;
   }
@@ -1781,7 +2172,15 @@ async function applyIssuePlan(boardId: string, plan: IssuePlan): Promise<void> {
     console.warn(`[github] issue #${plan.number}: the board has no ${plan.kind} column`);
     return;
   }
-  await moveIssueTo(existing.id, target.id, { enforceRules: false, echoOfIssue: plan.number });
+  await moveIssueTo(existing.id, target.id, {
+    enforceRules: false,
+    echoOfIssue: plan.number,
+    githubSync: {
+      githubAction: plan.githubAction,
+      githubNumber: plan.number,
+      githubType: "issue",
+    },
+  });
   await recordGitHub(boardId, null);
 }
 

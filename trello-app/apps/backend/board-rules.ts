@@ -69,6 +69,9 @@ export type IssueDto = {
   position: number;
   sectionId: string;
   boardId: string;
+  parentId: string | null;
+  subIssueCount: number;
+  completedSubIssueCount: number;
   /** Bumped on every write; clients drop events older than what they hold. */
   version: number;
   /** The GitHub issue this card mirrors, if the board has a linked repository. */

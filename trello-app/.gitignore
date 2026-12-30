@@ -27,7 +27,6 @@ out/
 build
 dist
 /apps/frontend/.tanstack/tmp/
-/FEATURE_AUDIT.md
 
 
 # Debug
