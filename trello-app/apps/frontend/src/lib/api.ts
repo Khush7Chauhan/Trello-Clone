@@ -88,11 +88,39 @@ export type LabelColor = (typeof LABEL_COLORS)[number];
 export type Label = { id: string; name: string; color: string };
 export type UserRef = { id: string; email: string };
 export type Comment = { id: string; content: string; createdAt: string; user: UserRef };
+export type IssueActivityType =
+  | "CREATED"
+  | "MOVED"
+  | "PRIORITY_CHANGED"
+  | "ASSIGNEE_ADDED"
+  | "ASSIGNEE_REMOVED"
+  | "LABEL_ADDED"
+  | "LABEL_REMOVED"
+  | "GITHUB_SYNCED";
+export type IssueActivity = {
+  id: string;
+  type: IssueActivityType;
+  metadata: {
+    fromSection?: string;
+    toSection?: string;
+    from?: string | null;
+    to?: string | null;
+    labelName?: string;
+    targetEmail?: string;
+    githubAction?: string;
+    githubNumber?: number;
+    githubType?: "issue" | "pull_request";
+    source?: "user" | "github";
+  };
+  createdAt: string;
+  actor: UserRef | null;
+};
 
 /** Everything the issue detail page renders. */
 export type IssueDetail = Issue & {
   section: { id: string; title: string; kind: SectionKind | null };
   comments: Comment[];
+  activities: IssueActivity[];
   organizationId: string;
   boardTitle: string;
   repository: string | null;
