@@ -166,6 +166,8 @@ model Section {
   boardId  String
   position Float
   kind     SectionKind?
+  // Optional soft WIP limit: a visual warning only, moves are never blocked.
+  wipLimit Int?
 
   board  Board   @relation(fields: [boardId], references: [id], onDelete: Cascade)
   issues Issue[]
@@ -190,6 +192,7 @@ model Issue {
   // The GitHub issue this card mirrors, in the board's linked repository.
   githubNumber Int?
   priority     Priority?
+  createdAt    DateTime @default(now())
 
   section   Section        @relation(fields: [sectionId], references: [id], onDelete: Cascade)
   board     Board          @relation(fields: [boardId], references: [id], onDelete: Cascade)
