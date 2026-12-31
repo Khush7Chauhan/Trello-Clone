@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root';
 import { Route as IndexRouteImport } from './routes/index';
 import { Route as AcceptInviteRouteImport } from './routes/accept-invite';
+import { Route as MyIssuesRouteImport } from './routes/my-issues';
 import { Route as BoardsIndexRouteImport } from './routes/boards/index';
 import { Route as BoardsBoardIdRouteImport } from './routes/boards/$boardId';
 import { Route as SigninIndexRouteImport } from './routes/signin/index';
@@ -27,6 +28,11 @@ const IndexRoute = IndexRouteImport.update({
 const AcceptInviteRoute = AcceptInviteRouteImport.update({
   id: '/accept-invite',
   path: '/accept-invite',
+  getParentRoute: () => rootRouteImport,
+} as any);
+const MyIssuesRoute = MyIssuesRouteImport.update({
+  id: '/my-issues',
+  path: '/my-issues',
   getParentRoute: () => rootRouteImport,
 } as any);
 const BoardsIndexRoute = BoardsIndexRouteImport.update({
@@ -70,6 +76,7 @@ const BoardsBoardIdIssuesIssueIdRoute =
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute;
   '/accept-invite': typeof AcceptInviteRoute;
+  '/my-issues': typeof MyIssuesRoute;
   '/boards/$boardId': typeof BoardsBoardIdRoute;
   '/boards/': typeof BoardsIndexRoute;
   '/signin/': typeof SigninIndexRoute;
@@ -81,6 +88,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute;
   '/accept-invite': typeof AcceptInviteRoute;
+  '/my-issues': typeof MyIssuesRoute;
   '/boards/$boardId': typeof BoardsBoardIdRoute;
   '/boards': typeof BoardsIndexRoute;
   '/signin': typeof SigninIndexRoute;
@@ -93,6 +101,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport;
   '/': typeof IndexRoute;
   '/accept-invite': typeof AcceptInviteRoute;
+  '/my-issues': typeof MyIssuesRoute;
   '/boards/$boardId': typeof BoardsBoardIdRoute;
   '/boards/': typeof BoardsIndexRoute;
   '/signin/': typeof SigninIndexRoute;
@@ -106,6 +115,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/accept-invite'
+    | '/my-issues'
     | '/boards/$boardId'
     | '/boards/'
     | '/signin/'
@@ -117,6 +127,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/accept-invite'
+    | '/my-issues'
     | '/boards/$boardId'
     | '/boards'
     | '/signin'
@@ -128,6 +139,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/accept-invite'
+    | '/my-issues'
     | '/boards/$boardId'
     | '/boards/'
     | '/signin/'
@@ -140,6 +152,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute;
   AcceptInviteRoute: typeof AcceptInviteRoute;
+  MyIssuesRoute: typeof MyIssuesRoute;
   BoardsBoardIdRoute: typeof BoardsBoardIdRoute;
   BoardsIndexRoute: typeof BoardsIndexRoute;
   SigninIndexRoute: typeof SigninIndexRoute;
@@ -163,6 +176,13 @@ declare module '@tanstack/react-router' {
       path: '/accept-invite';
       fullPath: '/accept-invite';
       preLoaderRoute: typeof AcceptInviteRouteImport;
+      parentRoute: typeof rootRouteImport;
+    };
+    '/my-issues': {
+      id: '/my-issues';
+      path: '/my-issues';
+      fullPath: '/my-issues';
+      preLoaderRoute: typeof MyIssuesRouteImport;
       parentRoute: typeof rootRouteImport;
     };
     '/boards/': {
@@ -220,6 +240,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AcceptInviteRoute: AcceptInviteRoute,
+  MyIssuesRoute: MyIssuesRoute,
   BoardsBoardIdRoute: BoardsBoardIdRoute,
   BoardsIndexRoute: BoardsIndexRoute,
   SigninIndexRoute: SigninIndexRoute,

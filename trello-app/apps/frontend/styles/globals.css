@@ -54,6 +54,9 @@
   --color-success: var(--success);
   --color-success-subtle: var(--success-subtle);
   --color-success-text: var(--success-text);
+  --color-warning: var(--warning);
+  --color-warning-subtle: var(--warning-subtle);
+  --color-warning-text: var(--warning-text);
 
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
@@ -124,6 +127,9 @@
   --success: #22a06b;
   --success-subtle: #dcfff1;
   --success-text: #216e4e;
+  --warning: #e56910;
+  --warning-subtle: #fff3eb;
+  --warning-text: #a54800;
 }
 
 /* Dark theme.
@@ -198,6 +204,9 @@
   --success: #7ee2b8;
   --success-subtle: #1c3329;
   --success-text: #7ee2b8;
+  --warning: #fea362;
+  --warning-subtle: #3a2a1a;
+  --warning-text: #fea362;
 }
 
 @layer base {

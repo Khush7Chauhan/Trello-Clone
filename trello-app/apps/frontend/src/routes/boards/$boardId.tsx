@@ -21,6 +21,7 @@ import {
   getSections,
   moveIssue,
   updateBoard,
+  updateSection,
   type Board,
   type BoardData,
   type Issue,
@@ -167,6 +168,32 @@ function BoardDetail() {
       );
       setDraft(null);
     },
+  });
+
+  // WIP limits are edited from the column header; patch the cached column in
+  // place so the count/badge updates without a refetch round trip.
+  const setWipLimit = useMutation({
+    mutationFn: ({ sectionId, wipLimit }: { sectionId: string; wipLimit: number | null }) =>
+      updateSection(sectionId, { wipLimit }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<BoardData>(sectionsKey, (prev) =>
+        prev && {
+          ...prev,
+          sections: prev.sections.map((s) =>
+            s.id === updated.id
+              ? {
+                  ...s,
+                  title: updated.title,
+                  kind: updated.kind,
+                  position: updated.position,
+                  wipLimit: updated.wipLimit,
+                }
+              : s,
+          ),
+        },
+      );
+    },
+    onError: () => void queryClient.invalidateQueries({ queryKey: sectionsKey }),
   });
 
   function commitRename() {
@@ -436,12 +463,15 @@ function BoardDetail() {
                 const isComposing = composingId === section.id;
 
                 return (
-                  <BoardColumn key={section.id} id={section.id} kind={section.kind}>
-                    <div className="flex items-center gap-2 px-2 py-1.5">
-                      <h2 className="text-text-strong text-sm font-semibold">{section.title}</h2>
-                      <span className="text-text-subtlest text-xs">{section.issues.length}</span>
-                    </div>
-
+                  <BoardColumn
+                    key={section.id}
+                    id={section.id}
+                    kind={section.kind}
+                    title={section.title}
+                    count={section.issues.length}
+                    wipLimit={section.wipLimit}
+                    onSetWipLimit={(sectionId, wipLimit) => setWipLimit.mutateAsync({ sectionId, wipLimit })}
+                  >
                     <ul className="flex flex-col gap-2 px-0.5 pb-1">
                       {section.issues.map((issue) => (
                         <IssueCard

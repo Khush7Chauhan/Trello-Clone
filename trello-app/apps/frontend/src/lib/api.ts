@@ -140,8 +140,39 @@ export type IssueDetail = Issue & {
   repository: string | null;
   githubUrl: string | null;
 };
-export type Section = { id: string; title: string; kind: SectionKind | null; position: number; issues: Issue[] };
+export type Section = {
+  id: string;
+  title: string;
+  kind: SectionKind | null;
+  position: number;
+  wipLimit: number | null;
+  issues: Issue[];
+};
+export type SectionSummary = {
+  id: string;
+  title: string;
+  kind: SectionKind | null;
+  boardId: string;
+  position: number;
+  wipLimit: number | null;
+};
 export type BoardData = { roomToken: string; sections: Section[] };
+
+/** One row of the cross-board My Issues view. */
+export type MyIssue = {
+  id: string;
+  key: string;
+  title: string;
+  priority: Priority | null;
+  createdAt: string;
+  board: { id: string; title: string; keyPrefix: string };
+  organization: { id: string; name: string };
+  section: { id: string; title: string; kind: SectionKind | null };
+  labels: Label[];
+  parentId: string | null;
+  subIssueCount: number;
+  completedSubIssueCount: number;
+};
 
 /** What an invitation link is about: enough for the page it lands on to offer one door. */
 export type InviteDetails = { email: string; orgName: string; hasAccount: boolean; accepted: boolean; expired: boolean };
@@ -291,6 +322,22 @@ export const searchWorkspace = (q: string, orgId?: string) => {
 
 /** The whole board in one round trip, plus the tab's room token for the socket relay. */
 export const getSections = (boardId: string) => request<BoardData>(`/sections?boardId=${boardId}`);
+
+/** Every issue assigned to the caller across the workspaces they still belong to. */
+export const getMyIssues = (filters: { priority?: Priority; kind?: SectionKind; boardId?: string } = {}) => {
+  const params = new URLSearchParams();
+  if (filters.priority) params.set("priority", filters.priority);
+  if (filters.kind) params.set("kind", filters.kind);
+  if (filters.boardId) params.set("boardId", filters.boardId);
+  const query = params.toString();
+  return request<MyIssue[]>(`/my-issues${query ? `?${query}` : ""}`);
+};
+
+/** Renames/moves a column, or sets (`number`) / clears (`null`) its soft WIP limit. */
+export const updateSection = (
+  sectionId: string,
+  input: { title?: string; position?: number; wipLimit?: number | null },
+) => request<SectionSummary>(`/section/${sectionId}`, { method: "PUT", body: JSON.stringify(input) });
 
 export const createIssue = (input: { sectionId: string; title: string; parentId?: string | null }) =>
   request<Issue>("/issue", { method: "POST", body: JSON.stringify(input) });

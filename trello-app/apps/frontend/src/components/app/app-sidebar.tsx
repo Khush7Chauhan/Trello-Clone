@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useRouterState } from "@tanstack/react-router";
-import { Columns3, House, LayoutTemplate } from "lucide-react";
+import { Columns3, House, LayoutTemplate, ListTodo } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { getOrganizations } from "@/lib/api";
@@ -27,6 +27,7 @@ export function AppSidebar() {
 
   const onOverview = pathname === "/boards" && activeOrg === null;
   const onBoardDetail = pathname.startsWith("/boards/");
+  const onMyIssues = pathname === "/my-issues";
 
   return (
     <aside className="border-border-subtle w-56 shrink-0 border-r bg-surface px-3 py-4">
@@ -41,6 +42,10 @@ export function AppSidebar() {
         <Link to="/boards" className={cn(itemClass, onBoardDetail && activeClass)}>
           <Columns3 className="size-4 shrink-0" />
           Boards
+        </Link>
+        <Link to="/my-issues" className={cn(itemClass, onMyIssues && activeClass)}>
+          <ListTodo className="size-4 shrink-0" />
+          My Issues
         </Link>
 
         {/* No templates feature on the backend yet: shown, but inert on purpose. */}

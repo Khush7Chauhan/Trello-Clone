@@ -109,6 +109,11 @@ export function CommandPalette({
     navigate({ to: "/boards" });
   }
 
+  function goToMyIssues() {
+    onOpenChange(false);
+    navigate({ to: "/my-issues" });
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl overflow-hidden p-0">
@@ -280,6 +285,20 @@ export function CommandPalette({
                 Go to Workspaces
                 <kbd className="text-text-subtlest ml-auto font-mono text-xs">
                   /boards
+                </kbd>
+              </Command.Item>
+              <Command.Item
+                value="action-my-issues"
+                onSelect={goToMyIssues}
+                className="text-text-subtle data-[selected=true]:bg-surface-hover data-[selected=true]:text-text-strong flex cursor-pointer items-center gap-3 rounded-md px-3 py-2 text-sm outline-none"
+              >
+                <ListTodo
+                  aria-hidden="true"
+                  className="text-text-subtlest size-4"
+                />
+                Go to My Issues
+                <kbd className="text-text-subtlest ml-auto font-mono text-xs">
+                  /my-issues
                 </kbd>
               </Command.Item>
               <Command.Item

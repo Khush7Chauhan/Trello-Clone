@@ -8,7 +8,14 @@ if (!WS_INTERNAL_TOKEN) {
   console.warn("WS_INTERNAL_TOKEN not set — board changes will not reach open tabs live.");
 }
 
-export type SectionDto = { id: string; title: string; kind: SectionKind | null; position: number; boardId: string };
+export type SectionDto = {
+  id: string;
+  title: string;
+  kind: SectionKind | null;
+  position: number;
+  boardId: string;
+  wipLimit: number | null;
+};
 
 export type BoardEvent =
   | { type: "issue_added"; issue: IssueDto }

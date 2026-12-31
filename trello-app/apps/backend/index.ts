@@ -19,6 +19,7 @@ import {
   DEFAULT_SECTIONS,
   LABEL_COLORS,
   PRIORITIES,
+  SECTION_KINDS,
   canMove,
   issueKey,
   keyPrefixFor,
@@ -868,6 +869,72 @@ app.get("/search", requireAuth, async (req, res) => {
   });
 });
 
+// --- My issues --------------------------------------------------------------
+
+app.get("/my-issues", requireAuth, async (req, res) => {
+  const userId = auth(req);
+  const { priority, kind, boardId } = parse(
+    z.object({
+      priority: z.enum(PRIORITIES).optional(),
+      kind: z.enum(SECTION_KINDS).optional(),
+      boardId: z.uuid().optional(),
+    }),
+    req.query,
+    "query",
+  );
+
+  const issues = await prisma.issue.findMany({
+    relationLoadStrategy: "join",
+    where: {
+      assignees: { some: { userId } },
+      // Membership is workspace-scoped and checked live: losing the
+      // organization closes every board in it, and its cards here too.
+      board: {
+        organization: { members: { some: { userId } } },
+        ...(boardId ? { id: boardId } : {}),
+      },
+      ...(priority ? { priority } : {}),
+      ...(kind ? { section: { kind } } : {}),
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+    select: {
+      id: true,
+      number: true,
+      title: true,
+      priority: true,
+      createdAt: true,
+      parentId: true,
+      _count: { select: { subIssues: true } },
+      subIssues: {
+        where: { section: { kind: "DONE" } },
+        select: { section: { select: { kind: true } } },
+      },
+      board: {
+        select: {
+          id: true,
+          title: true,
+          keyPrefix: true,
+          organization: { select: { id: true, name: true } },
+        },
+      },
+      section: { select: { id: true, title: true, kind: true } },
+      labels: { select: { label: { select: { id: true, name: true, color: true } } } },
+    },
+  });
+
+  res.json(
+    issues.map(({ number, board, labels, _count, subIssues, ...issue }) => ({
+      ...issue,
+      key: issueKey(board.keyPrefix, number),
+      board: { id: board.id, title: board.title, keyPrefix: board.keyPrefix },
+      organization: board.organization,
+      labels: labels.map((l) => l.label),
+      subIssueCount: _count.subIssues,
+      completedSubIssueCount: subIssues.filter((child) => child.section.kind === "DONE").length,
+    })),
+  );
+});
+
 app.get("/boards", requireAuth, async (req, res) => {
   const { orgId } = parse(orgIdParam, req.query, "query");
   await requireMember(auth(req), orgId);
@@ -930,6 +997,19 @@ app.delete("/board/:boardId", requireAuth, async (req, res) => {
 
 // --- Sections ---------------------------------------------------------------
 
+/** Columns returned by the section write routes and echoed over the socket relay. */
+const sectionSelect = {
+  id: true,
+  title: true,
+  kind: true,
+  boardId: true,
+  position: true,
+  wipLimit: true,
+} as const;
+
+/** Soft warning only: 1–100 whole cards, or null to clear the limit. */
+const wipLimitSchema = z.number().int().min(1).max(100).nullable();
+
 /** The whole board as one statement: columns, their cards, and each card's relations, joined. */
 const loadSections = (boardId: string) =>
   prisma.section.findMany({
@@ -941,6 +1021,7 @@ const loadSections = (boardId: string) =>
       title: true,
       kind: true,
       position: true,
+      wipLimit: true,
       issues: { orderBy: [{ position: "asc" }, { number: "asc" }], select: issueSelect },
     },
   });
@@ -969,7 +1050,11 @@ app.get("/sections", requireAuth, async (req, res) => {
 });
 
 app.post("/section", requireAuth, async (req, res) => {
-  const body = parse(z.object({ boardId: z.uuid(), title }), req.body, "body");
+  const body = parse(
+    z.object({ boardId: z.uuid(), title, wipLimit: wipLimitSchema.optional() }),
+    req.body,
+    "body",
+  );
   await requireMember(auth(req), await orgOfBoard(body.boardId));
 
   const section = await prisma.section.create({
@@ -977,8 +1062,9 @@ app.post("/section", requireAuth, async (req, res) => {
       boardId: body.boardId,
       title: body.title,
       position: await nextSectionPosition(body.boardId),
+      wipLimit: body.wipLimit ?? null,
     },
-    select: { id: true, title: true, kind: true, boardId: true, position: true },
+    select: sectionSelect,
   });
   publish(section.boardId, { type: "section_added", section });
   res.status(201).json(section);
@@ -988,9 +1074,13 @@ app.put("/section/:sectionId", requireAuth, async (req, res) => {
   const { sectionId } = parse(sectionIdParam, req.params, "URL parameters");
   const body = parse(
     z
-      .object({ title: title.optional(), position: z.number().optional() })
-      .refine((v) => v.title !== undefined || v.position !== undefined, {
-        message: "Provide at least one of title or position",
+      .object({
+        title: title.optional(),
+        position: z.number().optional(),
+        wipLimit: wipLimitSchema.optional(),
+      })
+      .refine((v) => v.title !== undefined || v.position !== undefined || v.wipLimit !== undefined, {
+        message: "Provide at least one of title, position or wipLimit",
       }),
     req.body,
     "body",
@@ -999,8 +1089,8 @@ app.put("/section/:sectionId", requireAuth, async (req, res) => {
 
   const section = await prisma.section.update({
     where: { id: sectionId },
-    data: { title: body.title, position: body.position },
-    select: { id: true, title: true, kind: true, boardId: true, position: true },
+    data: { title: body.title, position: body.position, wipLimit: body.wipLimit },
+    select: sectionSelect,
   });
   publish(section.boardId, { type: "section_updated", section });
   res.json(section);
